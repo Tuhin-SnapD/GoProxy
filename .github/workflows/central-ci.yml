@@ -40,6 +40,6 @@ jobs:
       contents: read
       security-events: write
     with:
-      codeql-language: go
+      codeql-language: ''
       trivy-fs-scan: true
       fail-on-critical: false
