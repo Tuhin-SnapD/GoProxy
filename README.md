@@ -2,6 +2,12 @@
 
 ![Landing](./landing.png)
 
+[![CI](https://github.com/Tuhin-SnapD/GoProxy/actions/workflows/central-ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/GoProxy/actions/workflows/central-ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/go-1.21%2B-00ADD8.svg)](go.mod)
+
+> **Status:** a small, working proxy: response caching, per-IP rate limiting, Prometheus and JSON metrics, and a UI. It is a learning project and a single-process service, not a hardened edge proxy. There is no automated test suite; `test_server.go` and `test.bat` exercise it by hand.
+
 GoProxy is a small reverse proxy written in Go. It caches GET responses, applies per‑IP rate limiting, and exposes Prometheus‑style metrics and a simple UI.
 
 ## What Does GoProxy Do?
