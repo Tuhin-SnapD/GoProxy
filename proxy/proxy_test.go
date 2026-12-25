@@ -332,3 +332,129 @@ func TestVaryMaxAgeETagAndRequestID(t *testing.T) {
 		t.Fatalf("expected structured JSON log to include request_id, got:\n%s", logBuf.String())
 	}
 }
+
+func TestResolveCacheTTLExpires(t *testing.T) {
+	baseDate := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	maxTTL := 5 * time.Minute
+
+	cases := []struct {
+		name      string
+		headers   http.Header
+		wantTTL   time.Duration
+		wantCache bool
+	}{
+		{
+			name: "expires only +60s",
+			headers: http.Header{
+				"Date":    []string{baseDate.Format(http.TimeFormat)},
+				"Expires": []string{baseDate.Add(60 * time.Second).Format(http.TimeFormat)},
+			},
+			wantTTL:   60 * time.Second,
+			wantCache: true,
+		},
+		{
+			name: "expires in the past",
+			headers: http.Header{
+				"Date":    []string{baseDate.Format(http.TimeFormat)},
+				"Expires": []string{baseDate.Add(-10 * time.Second).Format(http.TimeFormat)},
+			},
+			wantTTL:   0,
+			wantCache: false,
+		},
+		{
+			name: "expires equal to date",
+			headers: http.Header{
+				"Date":    []string{baseDate.Format(http.TimeFormat)},
+				"Expires": []string{baseDate.Format(http.TimeFormat)},
+			},
+			wantTTL:   0,
+			wantCache: false,
+		},
+		{
+			name: "expires clamped to maxTTL",
+			headers: http.Header{
+				"Date":    []string{baseDate.Format(http.TimeFormat)},
+				"Expires": []string{baseDate.Add(30 * time.Minute).Format(http.TimeFormat)},
+			},
+			wantTTL:   maxTTL,
+			wantCache: true,
+		},
+		{
+			name: "max-age wins over expires",
+			headers: http.Header{
+				"Date":          []string{baseDate.Format(http.TimeFormat)},
+				"Expires":       []string{baseDate.Add(120 * time.Second).Format(http.TimeFormat)},
+				"Cache-Control": []string{"max-age=30"},
+			},
+			wantTTL:   30 * time.Second,
+			wantCache: true,
+		},
+		{
+			name: "s-maxage wins over max-age and expires",
+			headers: http.Header{
+				"Date":          []string{baseDate.Format(http.TimeFormat)},
+				"Expires":       []string{baseDate.Add(120 * time.Second).Format(http.TimeFormat)},
+				"Cache-Control": []string{"s-maxage=15, max-age=30"},
+			},
+			wantTTL:   15 * time.Second,
+			wantCache: true,
+		},
+		{
+			name: "malformed expires falls back to maxTTL",
+			headers: http.Header{
+				"Expires": []string{"0"},
+			},
+			wantTTL:   maxTTL,
+			wantCache: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotTTL, gotCache := resolveCacheTTL(tc.headers, maxTTL)
+			if gotCache != tc.wantCache || gotTTL != tc.wantTTL {
+				t.Fatalf("resolveCacheTTL() = (%v, %v), want (%v, %v)", gotTTL, gotCache, tc.wantTTL, tc.wantCache)
+			}
+		})
+	}
+}
+
+func TestExpiresHeaderEndToEnd(t *testing.T) {
+	var hits int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt64(&hits, 1)
+		now := time.Now().UTC()
+		w.Header().Set("Date", now.Format(http.TimeFormat))
+		w.Header().Set("Expires", now.Add(time.Second).Format(http.TimeFormat))
+		fmt.Fprintf(w, "hit-%d", n)
+	}))
+	defer backend.Close()
+
+	cm := cache.New(5 * time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(10)
+	defer rl.Close()
+	mc := metrics.New()
+
+	rp := New(backend.URL, cm, rl, mc)
+
+	w1 := httptest.NewRecorder()
+	rp.HandleRequest(w1, httptest.NewRequest(http.MethodGet, "http://proxy.local/exp", nil))
+	if w1.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("first request: expected MISS, got %q", w1.Header().Get("X-Cache"))
+	}
+
+	w2 := httptest.NewRecorder()
+	rp.HandleRequest(w2, httptest.NewRequest(http.MethodGet, "http://proxy.local/exp", nil))
+	if w2.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("second request: expected HIT, got %q", w2.Header().Get("X-Cache"))
+	}
+
+	time.Sleep(1200 * time.Millisecond)
+
+	w3 := httptest.NewRecorder()
+	rp.HandleRequest(w3, httptest.NewRequest(http.MethodGet, "http://proxy.local/exp", nil))
+	if w3.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("third request after Expires: expected MISS, got %q", w3.Header().Get("X-Cache"))
+	}
+}

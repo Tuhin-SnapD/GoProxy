@@ -432,30 +432,28 @@ func resolveCacheTTL(h http.Header, maxTTL time.Duration) (time.Duration, bool) 
 	}
 
 	cc := strings.ToLower(h.Get("Cache-Control"))
-	if cc == "" {
-		return maxTTL, true
-	}
-
 	hasSMaxAge := false
 	hasMaxAge := false
 	var sMaxAge, maxAge int
 
-	for _, part := range strings.Split(cc, ",") {
-		directive := strings.TrimSpace(part)
-		switch {
-		case directive == "no-store" || directive == "private" || directive == "no-cache":
-			return 0, false
-		case strings.HasPrefix(directive, "s-maxage="):
-			v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(directive, "s-maxage="), `"`))
-			if err == nil {
-				hasSMaxAge = true
-				sMaxAge = v
-			}
-		case strings.HasPrefix(directive, "max-age="):
-			v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(directive, "max-age="), `"`))
-			if err == nil {
-				hasMaxAge = true
-				maxAge = v
+	if cc != "" {
+		for _, part := range strings.Split(cc, ",") {
+			directive := strings.TrimSpace(part)
+			switch {
+			case directive == "no-store" || directive == "private" || directive == "no-cache":
+				return 0, false
+			case strings.HasPrefix(directive, "s-maxage="):
+				v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(directive, "s-maxage="), `"`))
+				if err == nil {
+					hasSMaxAge = true
+					sMaxAge = v
+				}
+			case strings.HasPrefix(directive, "max-age="):
+				v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(directive, "max-age="), `"`))
+				if err == nil {
+					hasMaxAge = true
+					maxAge = v
+				}
 			}
 		}
 	}
@@ -479,6 +477,24 @@ func resolveCacheTTL(h http.Header, maxTTL time.Duration) (time.Duration, bool) 
 			d = maxTTL
 		}
 		return d, true
+	}
+	if expires := strings.TrimSpace(h.Get("Expires")); expires != "" {
+		if expTime, err := http.ParseTime(expires); err == nil {
+			refTime := time.Now()
+			if dateStr := strings.TrimSpace(h.Get("Date")); dateStr != "" {
+				if parsedDate, err := http.ParseTime(dateStr); err == nil {
+					refTime = parsedDate
+				}
+			}
+			ttl := expTime.Sub(refTime)
+			if ttl <= 0 {
+				return 0, false
+			}
+			if ttl > maxTTL {
+				ttl = maxTTL
+			}
+			return ttl, true
+		}
 	}
 	return maxTTL, true
 }
