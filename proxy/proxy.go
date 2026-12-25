@@ -1,302 +1,688 @@
 package proxy
 
 import (
-    "bytes"
-    "log"
-    "net"
-    "net/http"
-    "net/http/httputil"
-    "net/url"
-    "strings"
-    "time"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
 
-    "goproxy/cache"
-    "goproxy/metrics"
-    "goproxy/ratelimit"
+	"goproxy/cache"
+	"goproxy/metrics"
+	"goproxy/ratelimit"
 )
 
+const (
+	DefaultMaxCacheBodyBytes = 5 * 1024 * 1024 // 5 MiB
+	DefaultUpstreamTimeout   = 30 * time.Second
+)
+
+// Hop-by-hop headers per RFC 9110 section 7.6.1
+var hopByHopHeaders = map[string]struct{}{
+	"Connection":          {},
+	"Keep-Alive":          {},
+	"Proxy-Authenticate":  {},
+	"Proxy-Authorization": {},
+	"Te":                  {},
+	"Trailer":             {},
+	"Transfer-Encoding":   {},
+	"Upgrade":             {},
+}
+
+type Options struct {
+	TrustProxyHeaders bool
+	MaxCacheBodyBytes int
+	UpstreamTimeout   time.Duration
+	Logger            *slog.Logger
+}
+
 type ReverseProxy struct {
-	backendURL      string
-    backendParsed   *url.URL
-	cacheManager    *cache.Manager
-	rateLimiter     *ratelimit.Manager
+	backendURL       string
+	backendParsed    *url.URL
+	cacheManager     *cache.Manager
+	rateLimiter      *ratelimit.Manager
 	metricsCollector *metrics.Collector
-	proxy           *httputil.ReverseProxy
+	proxy            *httputil.ReverseProxy
+	logger           *slog.Logger
+	opts             Options
 }
 
 func New(backendURL string, cacheManager *cache.Manager, rateLimiter *ratelimit.Manager, metricsCollector *metrics.Collector) *ReverseProxy {
+	return NewWithOptions(backendURL, cacheManager, rateLimiter, metricsCollector, Options{})
+}
+
+func NewWithOptions(backendURL string, cacheManager *cache.Manager, rateLimiter *ratelimit.Manager, metricsCollector *metrics.Collector, opts Options) *ReverseProxy {
 	backend, err := url.Parse(backendURL)
-	if err != nil {
-		log.Fatalf("Invalid backend URL: %v", err)
+	if err != nil || backend.Scheme == "" || backend.Host == "" {
+		panic(fmt.Sprintf("invalid backend URL %q: %v", backendURL, err))
+	}
+	if opts.MaxCacheBodyBytes <= 0 {
+		opts.MaxCacheBodyBytes = DefaultMaxCacheBodyBytes
+	}
+	if opts.UpstreamTimeout <= 0 {
+		opts.UpstreamTimeout = DefaultUpstreamTimeout
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
 	}
 
-    proxy := &ReverseProxy{
-        backendURL:       backendURL,
-        backendParsed:    backend,
-        cacheManager:     cacheManager,
-        rateLimiter:      rateLimiter,
-        metricsCollector: metricsCollector,
-    }
+	rp := &ReverseProxy{
+		backendURL:       backendURL,
+		backendParsed:    backend,
+		cacheManager:     cacheManager,
+		rateLimiter:      rateLimiter,
+		metricsCollector: metricsCollector,
+		logger:           logger,
+		opts:             opts,
+	}
 
-	// Create reverse proxy
-	proxy.proxy = &httputil.ReverseProxy{
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   256,
+		IdleConnTimeout:       120 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: opts.UpstreamTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
+	rp.proxy = &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
+			origHost := req.Host
 			req.URL.Scheme = backend.Scheme
 			req.URL.Host = backend.Host
-			req.Header.Set("X-Forwarded-Host", req.Header.Get("Host"))
-            if req.TLS != nil {
-                req.Header.Set("X-Forwarded-Proto", "https")
-            } else {
-                req.Header.Set("X-Forwarded-Proto", "http")
-            }
+			if backend.Path != "" && backend.Path != "/" {
+				req.URL.Path = joinURLPath(backend.Path, req.URL.Path)
+			}
+			if origHost != "" {
+				req.Header.Set("X-Forwarded-Host", origHost)
+			}
+			if req.TLS != nil {
+				req.Header.Set("X-Forwarded-Proto", "https")
+			} else {
+				req.Header.Set("X-Forwarded-Proto", "http")
+			}
 			req.Host = backend.Host
 		},
-		ModifyResponse: proxy.modifyResponse,
-		ErrorHandler:   proxy.errorHandler,
+		ModifyResponse: rp.modifyResponse,
+		ErrorHandler:   rp.errorHandler,
+		Transport:      transport,
+		FlushInterval:  100 * time.Millisecond,
 	}
 
-    // Tune transport for better performance
-    transport := &http.Transport{
-        Proxy:                 http.ProxyFromEnvironment,
-        ForceAttemptHTTP2:     true,
-        MaxIdleConns:          512,
-        MaxIdleConnsPerHost:   256,
-        IdleConnTimeout:       120 * time.Second,
-        TLSHandshakeTimeout:   10 * time.Second,
-        ExpectContinueTimeout: 1 * time.Second,
-    }
-    proxy.proxy.Transport = transport
-    proxy.proxy.FlushInterval = 100 * time.Millisecond
+	return rp
+}
 
-	return proxy
+func joinURLPath(base, add string) string {
+	b := strings.TrimRight(base, "/")
+	a := strings.TrimLeft(add, "/")
+	if a == "" {
+		return b + "/"
+	}
+	return b + "/" + a
+}
+
+func resolveRequestID(r *http.Request) string {
+	incoming := strings.TrimSpace(r.Header.Get("X-Request-Id"))
+	if isValidRequestID(incoming) {
+		return incoming
+	}
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("req-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+func isValidRequestID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (rp *ReverseProxy) logRequest(entry metrics.RequestLogEntry) {
+	level := slog.LevelInfo
+	if entry.Status >= 500 {
+		level = slog.LevelError
+	} else if entry.Status == http.StatusTooManyRequests {
+		level = slog.LevelWarn
+	}
+	rp.logger.Log(context.Background(), level, "proxy request",
+		"request_id", entry.RequestID,
+		"method", entry.Method,
+		"path", entry.Path,
+		"status", entry.Status,
+		"cache_status", entry.CacheStatus,
+		"duration_ms", entry.DurationMs,
+		"bytes", entry.Bytes,
+		"client_ip", entry.ClientIP,
+	)
 }
 
 func (rp *ReverseProxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	
-	// Extract client IP
-	clientIP := getClientIP(r)
-	
-	// Update metrics
-	rp.metricsCollector.IncrementTotalRequests()
-	
-	// Check rate limit
-	if !rp.rateLimiter.Allow(clientIP) {
-		rp.metricsCollector.IncrementBlockedRequests()
-		http.Error(w, "Rate limit exceeded", http.StatusTooManyRequests)
-    rp.metricsCollector.AddRequestLog(metrics.RequestLogEntry{
-            Timestamp:  time.Now(),
-            Method:     r.Method,
-            Path:       r.URL.String(),
-            Status:     http.StatusTooManyRequests,
-            ClientIP:   clientIP,
-            DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
-            CacheHit:   false,
-            Bytes:      0,
-        Host:       rp.backendParsed.Host,
-        Scheme:     rp.backendParsed.Scheme,
-        UserAgent:  r.UserAgent(),
-        Referer:    r.Referer(),
-        ContentType: "",
-        CacheTTLRemainingMs: 0,
-        })
-		return
-	}
-	
-	// Handle GET requests with caching
-	if r.Method == http.MethodGet {
-		rp.handleGetRequest(w, r, clientIP)
-		return
-	}
-	
-    // Handle other methods directly with capture for logging
-    capture := &responseCapture{
-        ResponseWriter: w,
-        statusCode:     http.StatusOK,
-        headers:        make(http.Header),
-        body:           &bytes.Buffer{},
-    }
-    rp.proxy.ServeHTTP(capture, r)
-    duration := time.Since(start)
-    rp.metricsCollector.RecordResponseTime(duration)
-    rp.metricsCollector.AddRequestLog(metrics.RequestLogEntry{
-        Timestamp:  time.Now(),
-        Method:     r.Method,
-        Path:       r.URL.String(),
-        Status:     capture.statusCode,
-        ClientIP:   clientIP,
-        DurationMs: float64(duration.Microseconds()) / 1000.0,
-        CacheHit:   false,
-        Bytes:      capture.body.Len(),
-        Host:       rp.backendParsed.Host,
-        Scheme:     rp.backendParsed.Scheme,
-        UserAgent:  r.UserAgent(),
-        Referer:    r.Referer(),
-        ContentType: capture.headers.Get("Content-Type"),
-        CacheTTLRemainingMs: 0,
-    })
-}
+	clientIP := rp.getClientIP(r)
+	reqID := resolveRequestID(r)
+	r.Header.Set("X-Request-Id", reqID)
+	w.Header().Set("X-Request-Id", reqID)
 
-func (rp *ReverseProxy) handleGetRequest(w http.ResponseWriter, r *http.Request, clientIP string) {
-    start := time.Now()
-	// Create cache key
-	cacheKey := r.URL.String()
-	
-	// Try to get from cache
-    if cachedResponse := rp.cacheManager.Get(cacheKey); cachedResponse != nil {
-		rp.metricsCollector.IncrementCacheHits()
-		
-		// Copy cached response to client
-		for key, values := range cachedResponse.Headers {
-			for _, value := range values {
-				w.Header().Add(key, value)
-			}
+	rp.metricsCollector.IncrementTotalRequests()
+
+	if allowed, retryAfter := rp.rateLimiter.AllowWithRetryAfter(clientIP); !allowed {
+		rp.metricsCollector.IncrementBlockedRequests()
+		retrySec := int(math.Ceil(retryAfter.Seconds()))
+		if retrySec < 1 {
+			retrySec = 1
 		}
-		w.WriteHeader(cachedResponse.StatusCode)
-        _, _ = w.Write(cachedResponse.Body)
-        duration := time.Since(start)
-        rp.metricsCollector.RecordResponseTime(duration)
-        // compute remaining TTL
-        remaining := time.Until(cachedResponse.ExpiresAt)
-        if remaining < 0 { remaining = 0 }
-        rp.metricsCollector.AddRequestLog(metrics.RequestLogEntry{
-            Timestamp:  time.Now(),
-            Method:     r.Method,
-            Path:       r.URL.String(),
-            Status:     cachedResponse.StatusCode,
-            ClientIP:   clientIP,
-            DurationMs: float64(duration.Microseconds()) / 1000.0,
-            CacheHit:   true,
-            Bytes:      len(cachedResponse.Body),
-            Host:       rp.backendParsed.Host,
-            Scheme:     rp.backendParsed.Scheme,
-            UserAgent:  r.UserAgent(),
-            Referer:    r.Referer(),
-            ContentType: http.Header(cachedResponse.Headers).Get("Content-Type"),
-            CacheTTLRemainingMs: float64(remaining.Microseconds()) / 1000.0,
-        })
+		w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+		w.Header().Set("X-Proxy-Server", "goproxy")
+		w.Header().Set("X-Cache", "BYPASS")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		msg := "Rate limit exceeded\n"
+		w.WriteHeader(http.StatusTooManyRequests)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte(msg))
+		}
+		duration := time.Since(start)
+		rp.metricsCollector.RecordResponseTime(duration)
+		entry := metrics.RequestLogEntry{
+			Timestamp:   time.Now(),
+			Method:      r.Method,
+			Path:        r.URL.String(),
+			Status:      http.StatusTooManyRequests,
+			ClientIP:    clientIP,
+			DurationMs:  float64(duration.Microseconds()) / 1000.0,
+			CacheHit:    false,
+			CacheStatus: "BLOCKED",
+			Bytes:       len(msg),
+			Host:        rp.backendParsed.Host,
+			Scheme:      rp.backendParsed.Scheme,
+			UserAgent:   r.UserAgent(),
+			Referer:     r.Referer(),
+			ContentType: "text/plain; charset=utf-8",
+			RequestID:   reqID,
+		}
+		rp.metricsCollector.AddRequestLog(entry)
+		rp.logRequest(entry)
 		return
 	}
-	
-	rp.metricsCollector.IncrementCacheMisses()
-	
-	// Create a custom response writer to capture the response
-	responseWriter := &responseCapture{
+
+	if r.Method == http.MethodGet && requestAllowsCache(r) {
+		rp.handleCachedGetRequest(w, r, clientIP, reqID, start)
+		return
+	}
+
+	rp.metricsCollector.IncrementCacheBypasses()
+	w.Header().Set("X-Cache", "BYPASS")
+
+	capture := &responseCapture{
 		ResponseWriter: w,
 		statusCode:     http.StatusOK,
 		headers:        make(http.Header),
-        body:           &bytes.Buffer{},
+		maxBodyBytes:   0,
 	}
-	
-	// Forward request to backend
-	rp.proxy.ServeHTTP(responseWriter, r)
-	
-	// Cache successful GET responses
-	if responseWriter.statusCode == http.StatusOK {
-		cachedResponse := &cache.Response{
-			StatusCode: responseWriter.statusCode,
-			Headers:    responseWriter.headers,
-			Body:       responseWriter.body.Bytes(),
-		}
-		rp.cacheManager.Set(cacheKey, cachedResponse)
+	rp.proxy.ServeHTTP(capture, r)
+	if capture.statusCode >= 500 {
+		rp.metricsCollector.IncrementErrorRequests()
 	}
 
-    duration := time.Since(start)
-    rp.metricsCollector.RecordResponseTime(duration)
-    rp.metricsCollector.AddRequestLog(metrics.RequestLogEntry{
-        Timestamp:  time.Now(),
-        Method:     r.Method,
-        Path:       r.URL.String(),
-        Status:     responseWriter.statusCode,
-        ClientIP:   clientIP,
-        DurationMs: float64(duration.Microseconds()) / 1000.0,
-        CacheHit:   false,
-        Bytes:      responseWriter.body.Len(),
-        Host:       rp.backendParsed.Host,
-        Scheme:     rp.backendParsed.Scheme,
-        UserAgent:  r.UserAgent(),
-        Referer:    r.Referer(),
-        ContentType: responseWriter.headers.Get("Content-Type"),
-        CacheTTLRemainingMs: 0,
-    })
+	duration := time.Since(start)
+	rp.metricsCollector.RecordResponseTime(duration)
+	entry := metrics.RequestLogEntry{
+		Timestamp:   time.Now(),
+		Method:      r.Method,
+		Path:        r.URL.String(),
+		Status:      capture.statusCode,
+		ClientIP:    clientIP,
+		DurationMs:  float64(duration.Microseconds()) / 1000.0,
+		CacheHit:    false,
+		CacheStatus: "BYPASS",
+		Bytes:       capture.bytesWritten,
+		Host:        rp.backendParsed.Host,
+		Scheme:      rp.backendParsed.Scheme,
+		UserAgent:   r.UserAgent(),
+		Referer:     r.Referer(),
+		ContentType: cleanContentType(capture.headers.Get("Content-Type")),
+		RequestID:   reqID,
+	}
+	rp.metricsCollector.AddRequestLog(entry)
+	rp.logRequest(entry)
+}
+
+func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Request, clientIP, reqID string, start time.Time) {
+	baseKey := r.URL.String()
+	lookupKey := baseKey
+	if varyHeaders := rp.cacheManager.GetVaryHeaders(baseKey); len(varyHeaders) > 0 {
+		lookupKey = buildVaryKey(baseKey, varyHeaders, r.Header)
+	}
+
+	if cached := rp.cacheManager.Get(lookupKey); cached != nil {
+		rp.metricsCollector.IncrementCacheHits()
+
+		copySafeHeaders(w.Header(), cached.Headers)
+		w.Header().Set("X-Proxy-Server", "goproxy")
+		w.Header().Set("X-Proxy-Timestamp", time.Now().Format(time.RFC3339))
+		w.Header().Set("X-Request-Id", reqID)
+		w.Header().Set("X-Cache", "HIT")
+		age := int(time.Since(cached.CreatedAt).Seconds())
+		if age < 0 {
+			age = 0
+		}
+		w.Header().Set("Age", strconv.Itoa(age))
+
+		status := cached.StatusCode
+		written := len(cached.Body)
+		if cached.ETag != "" && etagMatches(r.Header.Get("If-None-Match"), cached.ETag) {
+			w.Header().Del("Content-Length")
+			w.Header().Del("Content-Type")
+			w.Header().Set("ETag", cached.ETag)
+			status = http.StatusNotModified
+			written = 0
+			w.WriteHeader(http.StatusNotModified)
+		} else {
+			w.WriteHeader(cached.StatusCode)
+			_, _ = w.Write(cached.Body)
+		}
+
+		duration := time.Since(start)
+		rp.metricsCollector.RecordResponseTime(duration)
+		remaining := time.Until(cached.ExpiresAt)
+		if remaining < 0 {
+			remaining = 0
+		}
+		entry := metrics.RequestLogEntry{
+			Timestamp:           time.Now(),
+			Method:              r.Method,
+			Path:                r.URL.String(),
+			Status:              status,
+			ClientIP:            clientIP,
+			DurationMs:          float64(duration.Microseconds()) / 1000.0,
+			CacheHit:            true,
+			CacheStatus:         "HIT",
+			Bytes:               written,
+			Host:                rp.backendParsed.Host,
+			Scheme:              rp.backendParsed.Scheme,
+			UserAgent:           r.UserAgent(),
+			Referer:             r.Referer(),
+			ContentType:         cleanContentType(http.Header(cached.Headers).Get("Content-Type")),
+			CacheTTLRemainingMs: float64(remaining.Microseconds()) / 1000.0,
+			RequestID:           reqID,
+		}
+		rp.metricsCollector.AddRequestLog(entry)
+		rp.logRequest(entry)
+		return
+	}
+
+	rp.metricsCollector.IncrementCacheMisses()
+	w.Header().Set("X-Cache", "MISS")
+
+	capture := &responseCapture{
+		ResponseWriter: w,
+		statusCode:     http.StatusOK,
+		headers:        make(http.Header),
+		body:           &bytes.Buffer{},
+		maxBodyBytes:   rp.opts.MaxCacheBodyBytes,
+	}
+
+	rp.proxy.ServeHTTP(capture, r)
+
+	if capture.statusCode >= 500 {
+		rp.metricsCollector.IncrementErrorRequests()
+	}
+
+	if capture.statusCode == http.StatusOK && !capture.truncated {
+		varyNames, hasWildcardVary := parseVaryHeader(capture.headers)
+		ttl, cacheable := resolveCacheTTL(capture.headers, rp.cacheManager.TTL())
+		if cacheable && !hasWildcardVary && ttl > 0 {
+			safeHeaders := make(map[string][]string, len(capture.headers))
+			for k, vals := range capture.headers {
+				ck := http.CanonicalHeaderKey(k)
+				if _, isHop := hopByHopHeaders[ck]; isHop || ck == "X-Cache" || ck == "Age" || ck == "Content-Length" || ck == "X-Request-Id" {
+					continue
+				}
+				vc := make([]string, len(vals))
+				copy(vc, vals)
+				safeHeaders[ck] = vc
+			}
+
+			storeKey := baseKey
+			if len(varyNames) > 0 {
+				rp.cacheManager.SetVaryHeaders(baseKey, varyNames)
+				storeKey = buildVaryKey(baseKey, varyNames, r.Header)
+			}
+
+			rp.cacheManager.SetWithTTL(storeKey, &cache.Response{
+				StatusCode:  capture.statusCode,
+				Headers:     safeHeaders,
+				Body:        capture.body.Bytes(),
+				ETag:        strings.TrimSpace(capture.headers.Get("ETag")),
+				VaryHeaders: varyNames,
+				CreatedAt:   time.Now(),
+			}, ttl)
+		}
+	}
+
+	duration := time.Since(start)
+	rp.metricsCollector.RecordResponseTime(duration)
+	entry := metrics.RequestLogEntry{
+		Timestamp:   time.Now(),
+		Method:      r.Method,
+		Path:        r.URL.String(),
+		Status:      capture.statusCode,
+		ClientIP:    clientIP,
+		DurationMs:  float64(duration.Microseconds()) / 1000.0,
+		CacheHit:    false,
+		CacheStatus: "MISS",
+		Bytes:       capture.bytesWritten,
+		Host:        rp.backendParsed.Host,
+		Scheme:      rp.backendParsed.Scheme,
+		UserAgent:   r.UserAgent(),
+		Referer:     r.Referer(),
+		ContentType: cleanContentType(capture.headers.Get("Content-Type")),
+		RequestID:   reqID,
+	}
+	rp.metricsCollector.AddRequestLog(entry)
+	rp.logRequest(entry)
+}
+
+func requestAllowsCache(r *http.Request) bool {
+	if r.Header.Get("Authorization") != "" {
+		return false
+	}
+	cc := strings.ToLower(r.Header.Get("Cache-Control"))
+	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") {
+		return false
+	}
+	return true
+}
+
+// resolveCacheTTL inspects Cache-Control and Set-Cookie headers per RFC 9111 basics.
+// s-maxage takes precedence over max-age for shared caches; positive values are clamped to maxTTL.
+func resolveCacheTTL(h http.Header, maxTTL time.Duration) (time.Duration, bool) {
+	if maxTTL <= 0 {
+		return 0, false
+	}
+	if h == nil {
+		return maxTTL, true
+	}
+	if h.Get("Set-Cookie") != "" {
+		return 0, false
+	}
+
+	cc := strings.ToLower(h.Get("Cache-Control"))
+	if cc == "" {
+		return maxTTL, true
+	}
+
+	hasSMaxAge := false
+	hasMaxAge := false
+	var sMaxAge, maxAge int
+
+	for _, part := range strings.Split(cc, ",") {
+		directive := strings.TrimSpace(part)
+		switch {
+		case directive == "no-store" || directive == "private" || directive == "no-cache":
+			return 0, false
+		case strings.HasPrefix(directive, "s-maxage="):
+			v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(directive, "s-maxage="), `"`))
+			if err == nil {
+				hasSMaxAge = true
+				sMaxAge = v
+			}
+		case strings.HasPrefix(directive, "max-age="):
+			v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(directive, "max-age="), `"`))
+			if err == nil {
+				hasMaxAge = true
+				maxAge = v
+			}
+		}
+	}
+
+	if hasSMaxAge {
+		if sMaxAge <= 0 {
+			return 0, false
+		}
+		d := time.Duration(sMaxAge) * time.Second
+		if d > maxTTL {
+			d = maxTTL
+		}
+		return d, true
+	}
+	if hasMaxAge {
+		if maxAge <= 0 {
+			return 0, false
+		}
+		d := time.Duration(maxAge) * time.Second
+		if d > maxTTL {
+			d = maxTTL
+		}
+		return d, true
+	}
+	return maxTTL, true
+}
+
+func parseVaryHeader(h http.Header) ([]string, bool) {
+	if h == nil {
+		return nil, false
+	}
+	values := h.Values("Vary")
+	if len(values) == 0 {
+		return nil, false
+	}
+	seen := make(map[string]struct{})
+	var names []string
+	for _, val := range values {
+		for _, part := range strings.Split(val, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" {
+				continue
+			}
+			if name == "*" {
+				return nil, true
+			}
+			canonical := http.CanonicalHeaderKey(name)
+			if _, ok := seen[canonical]; !ok {
+				seen[canonical] = struct{}{}
+				names = append(names, canonical)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names, false
+}
+
+func buildVaryKey(baseKey string, varyHeaders []string, reqHeader http.Header) string {
+	var b strings.Builder
+	b.WriteString(baseKey)
+	b.WriteByte(0)
+	for i, name := range varyHeaders {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		b.WriteString(name)
+		b.WriteByte('=')
+		b.WriteString(strings.Join(reqHeader.Values(name), ","))
+	}
+	return b.String()
+}
+
+func normalizeETag(tag string) string {
+	tag = strings.TrimSpace(tag)
+	if strings.HasPrefix(tag, "W/") || strings.HasPrefix(tag, "w/") {
+		tag = strings.TrimSpace(tag[2:])
+	}
+	return tag
+}
+
+func etagMatches(ifNoneMatch, cachedETag string) bool {
+	if ifNoneMatch == "" || cachedETag == "" {
+		return false
+	}
+	target := normalizeETag(cachedETag)
+	for _, candidate := range strings.Split(ifNoneMatch, ",") {
+		c := strings.TrimSpace(candidate)
+		if c == "*" || normalizeETag(c) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func copySafeHeaders(dst http.Header, src map[string][]string) {
+	for key, values := range src {
+		ck := http.CanonicalHeaderKey(key)
+		if _, isHop := hopByHopHeaders[ck]; isHop {
+			continue
+		}
+		dst.Del(ck)
+		for _, value := range values {
+			dst.Add(ck, value)
+		}
+	}
+}
+
+func cleanContentType(ct string) string {
+	if i := strings.IndexByte(ct, ';'); i != -1 {
+		return strings.TrimSpace(ct[:i])
+	}
+	return strings.TrimSpace(ct)
 }
 
 func (rp *ReverseProxy) modifyResponse(resp *http.Response) error {
-	// Add custom headers
 	resp.Header.Set("X-Proxy-Server", "goproxy")
 	resp.Header.Set("X-Proxy-Timestamp", time.Now().Format(time.RFC3339))
+	// Avoid duplicating X-Request-Id; HandleRequest already sets it on the response writer.
+	resp.Header.Del("X-Request-Id")
 	return nil
 }
 
 func (rp *ReverseProxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("Proxy error: %v", err)
-	http.Error(w, "Backend service unavailable", http.StatusServiceUnavailable)
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	reqID := r.Header.Get("X-Request-Id")
+	rp.logger.Error("upstream proxy error",
+		"request_id", reqID,
+		"method", r.Method,
+		"path", r.URL.Path,
+		"error", err,
+	)
+
+	status := http.StatusBadGateway
+	msg := "Bad Gateway: backend service unavailable\n"
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		status = http.StatusGatewayTimeout
+		msg = "Gateway Timeout: backend service did not respond in time\n"
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Proxy-Server", "goproxy")
+	if reqID != "" {
+		w.Header().Set("X-Request-Id", reqID)
+	}
+	w.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = fmt.Fprint(w, msg)
+	}
 }
 
-func getClientIP(r *http.Request) string {
-	// Check for X-Forwarded-For header
-	if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
-		ips := strings.Split(forwardedFor, ",")
-		if len(ips) > 0 {
-			return strings.TrimSpace(ips[0])
+func (rp *ReverseProxy) getClientIP(r *http.Request) string {
+	if rp.opts.TrustProxyHeaders {
+		if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
+			parts := strings.Split(forwardedFor, ",")
+			if ip := strings.TrimSpace(parts[0]); ip != "" && net.ParseIP(ip) != nil {
+				return ip
+			}
+		}
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" && net.ParseIP(realIP) != nil {
+			return realIP
 		}
 	}
-	
-	// Check for X-Real-IP header
-	if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
-		return realIP
+
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
 	}
-	
-    // Use remote address (strip port if present)
-    host, _, err := net.SplitHostPort(r.RemoteAddr)
-    if err == nil && host != "" {
-        return host
-    }
-    return r.RemoteAddr
+	return r.RemoteAddr
 }
 
-// responseCapture captures the response for caching
 type responseCapture struct {
 	http.ResponseWriter
-	statusCode int
-	headers    http.Header
-	body       *bytes.Buffer
-    captured   bool
+	statusCode   int
+	headers      http.Header
+	body         *bytes.Buffer
+	maxBodyBytes int
+	bytesWritten int
+	truncated    bool
+	captured     bool
 }
 
 func (rc *responseCapture) WriteHeader(statusCode int) {
-    rc.statusCode = statusCode
-    rc.captureHeaders()
-    rc.ResponseWriter.WriteHeader(statusCode)
+	rc.statusCode = statusCode
+	rc.captureHeaders()
+	rc.ResponseWriter.WriteHeader(statusCode)
 }
 
 func (rc *responseCapture) Write(data []byte) (int, error) {
-    if !rc.captured {
-        if rc.statusCode == 0 {
-            rc.statusCode = http.StatusOK
-        }
-        rc.captureHeaders()
-    }
-    rc.body.Write(data)
-    return rc.ResponseWriter.Write(data)
+	if !rc.captured {
+		if rc.statusCode == 0 {
+			rc.statusCode = http.StatusOK
+		}
+		rc.captureHeaders()
+	}
+	if rc.body != nil && !rc.truncated {
+		if rc.maxBodyBytes > 0 && rc.body.Len()+len(data) > rc.maxBodyBytes {
+			rc.truncated = true
+			rc.body.Reset()
+		} else if rc.maxBodyBytes > 0 {
+			_, _ = rc.body.Write(data)
+		}
+	}
+	n, err := rc.ResponseWriter.Write(data)
+	rc.bytesWritten += n
+	return n, err
 }
 
-func (rc *responseCapture) Header() http.Header {
-    // delegate to underlying so headers are actually sent to client
-    return rc.ResponseWriter.Header()
+func (rc *responseCapture) Flush() {
+	if fl, ok := rc.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
 }
 
-// captureHeaders copies headers from the underlying header map once
 func (rc *responseCapture) captureHeaders() {
-    if rc.captured {
-        return
-    }
-    if rc.headers != nil {
-        for k, v := range rc.ResponseWriter.Header() {
-            vv := make([]string, len(v))
-            copy(vv, v)
-            rc.headers[k] = vv
-        }
-    }
-    rc.captured = true
+	if rc.captured {
+		return
+	}
+	if rc.headers != nil {
+		for k, v := range rc.ResponseWriter.Header() {
+			vv := make([]string, len(v))
+			copy(vv, v)
+			rc.headers[http.CanonicalHeaderKey(k)] = vv
+		}
+	}
+	rc.captured = true
 }

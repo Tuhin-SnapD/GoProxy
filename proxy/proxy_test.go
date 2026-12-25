@@ -1,0 +1,334 @@
+package proxy
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"goproxy/cache"
+	"goproxy/metrics"
+	"goproxy/ratelimit"
+)
+
+func TestProxyCachingHeadersAndBypass(t *testing.T) {
+	var hits int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt64(&hits, 1)
+		switch r.URL.Path {
+		case "/ok":
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("X-Forwarded-Host-Seen", r.Header.Get("X-Forwarded-Host"))
+			fmt.Fprintf(w, "resp-%d", n)
+		case "/nostore":
+			w.Header().Set("Cache-Control", "no-store")
+			fmt.Fprintf(w, "fresh-%d", n)
+		case "/big":
+			w.Write([]byte(strings.Repeat("a", 2048)))
+		case "/err":
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte("boom"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+
+	cm := cache.New(time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(100)
+	defer rl.Close()
+	mc := metrics.New()
+
+	rp := NewWithOptions(backend.URL, cm, rl, mc, Options{MaxCacheBodyBytes: 1024})
+
+	// 1) Cache MISS then HIT
+	r1 := httptest.NewRequest(http.MethodGet, "http://proxy.local/ok", nil)
+	w1 := httptest.NewRecorder()
+	rp.HandleRequest(w1, r1)
+	if w1.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("expected X-Cache=MISS, got %q", w1.Header().Get("X-Cache"))
+	}
+	if w1.Header().Get("X-Forwarded-Host-Seen") != "proxy.local" {
+		t.Fatalf("expected X-Forwarded-Host=proxy.local, got %q", w1.Header().Get("X-Forwarded-Host-Seen"))
+	}
+	if w1.Body.String() != "resp-1" {
+		t.Fatalf("unexpected body: %q", w1.Body.String())
+	}
+
+	r2 := httptest.NewRequest(http.MethodGet, "http://proxy.local/ok", nil)
+	w2 := httptest.NewRecorder()
+	rp.HandleRequest(w2, r2)
+	if w2.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("expected X-Cache=HIT, got %q", w2.Header().Get("X-Cache"))
+	}
+	if w2.Header().Get("Age") == "" {
+		t.Fatal("expected Age header on cache hit")
+	}
+	if w2.Body.String() != "resp-1" {
+		t.Fatalf("expected cached body resp-1, got %q", w2.Body.String())
+	}
+
+	// 2) Authorization bypasses cache
+	rAuth := httptest.NewRequest(http.MethodGet, "http://proxy.local/ok", nil)
+	rAuth.Header.Set("Authorization", "Bearer secret")
+	wAuth := httptest.NewRecorder()
+	rp.HandleRequest(wAuth, rAuth)
+	if wAuth.Header().Get("X-Cache") != "BYPASS" {
+		t.Fatalf("expected X-Cache=BYPASS for Authorization, got %q", wAuth.Header().Get("X-Cache"))
+	}
+
+	// 3) Cache-Control: no-store is never cached
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		rp.HandleRequest(w, httptest.NewRequest(http.MethodGet, "http://proxy.local/nostore", nil))
+		if w.Header().Get("X-Cache") != "MISS" {
+			t.Fatalf("expected MISS for no-store response, got %q", w.Header().Get("X-Cache"))
+		}
+	}
+
+	// 4) Oversized body (>1024 B) is served in full but not cached
+	wBig1 := httptest.NewRecorder()
+	rp.HandleRequest(wBig1, httptest.NewRequest(http.MethodGet, "http://proxy.local/big", nil))
+	if wBig1.Body.Len() != 2048 {
+		t.Fatalf("expected full 2048 byte body, got %d", wBig1.Body.Len())
+	}
+	wBig2 := httptest.NewRecorder()
+	rp.HandleRequest(wBig2, httptest.NewRequest(http.MethodGet, "http://proxy.local/big", nil))
+	if wBig2.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("expected oversized response not to be cached, got %q", wBig2.Header().Get("X-Cache"))
+	}
+
+	// 5) 5xx increments error counter
+	wErr := httptest.NewRecorder()
+	rp.HandleRequest(wErr, httptest.NewRequest(http.MethodGet, "http://proxy.local/err", nil))
+	if wErr.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", wErr.Code)
+	}
+	if mc.Snapshot().ErrorRequests != 1 {
+		t.Fatalf("expected ErrorRequests=1, got %d", mc.Snapshot().ErrorRequests)
+	}
+}
+
+func TestRateLimitAndTrustProxyHeaders(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer backend.Close()
+
+	cm := cache.New(time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(1)
+	defer rl.Close()
+	mc := metrics.New()
+
+	// Default TrustProxyHeaders=false must ignore spoofed X-Forwarded-For
+	rpUntrusted := NewWithOptions(backend.URL, cm, rl, mc, Options{TrustProxyHeaders: false})
+
+	r1 := httptest.NewRequest(http.MethodGet, "http://proxy.local/", nil)
+	r1.RemoteAddr = "198.51.100.1:1234"
+	r1.Header.Set("X-Forwarded-For", "203.0.113.1")
+	w1 := httptest.NewRecorder()
+	rpUntrusted.HandleRequest(w1, r1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w1.Code)
+	}
+
+	r2 := httptest.NewRequest(http.MethodGet, "http://proxy.local/", nil)
+	r2.RemoteAddr = "198.51.100.1:1235"
+	r2.Header.Set("X-Forwarded-For", "203.0.113.2") // spoofed different IP
+	w2 := httptest.NewRecorder()
+	rpUntrusted.HandleRequest(w2, r2)
+	if w2.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when X-Forwarded-For is untrusted, got %d", w2.Code)
+	}
+	if w2.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After header on 429")
+	}
+
+	// Trusted proxy headers allow distinct forwarded IPs
+	rpTrusted := NewWithOptions(backend.URL, cm, rl, mc, Options{TrustProxyHeaders: true})
+	r3 := httptest.NewRequest(http.MethodGet, "http://proxy.local/", nil)
+	r3.RemoteAddr = "198.51.100.1:1236"
+	r3.Header.Set("X-Forwarded-For", "203.0.113.99")
+	w3 := httptest.NewRecorder()
+	rpTrusted.HandleRequest(w3, r3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("expected 200 with trusted X-Forwarded-For, got %d", w3.Code)
+	}
+}
+
+func TestBackendDownReturns502(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	backendURL := backend.URL
+	backend.Close()
+
+	cm := cache.New(time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(10)
+	defer rl.Close()
+	mc := metrics.New()
+
+	rp := New(backendURL, cm, rl, mc)
+	w := httptest.NewRecorder()
+	rp.HandleRequest(w, httptest.NewRequest(http.MethodGet, "http://proxy.local/", nil))
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway when backend is down, got %d", w.Code)
+	}
+	if mc.Snapshot().ErrorRequests != 1 {
+		t.Fatalf("expected ErrorRequests=1, got %d", mc.Snapshot().ErrorRequests)
+	}
+}
+
+func TestVaryMaxAgeETagAndRequestID(t *testing.T) {
+	var hits int64
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt64(&hits, 1)
+		switch r.URL.Path {
+		case "/vary":
+			enc := r.Header.Get("Accept-Encoding")
+			w.Header().Set("Vary", "Accept-Encoding")
+			fmt.Fprintf(w, "enc=%s;hit=%d", enc, n)
+		case "/vary-star":
+			w.Header().Set("Vary", "*")
+			fmt.Fprintf(w, "star-%d", n)
+		case "/short-ttl":
+			w.Header().Set("Cache-Control", "public, s-maxage=1, max-age=60")
+			fmt.Fprintf(w, "short-%d", n)
+		case "/max-age-zero":
+			w.Header().Set("Cache-Control", "max-age=0")
+			fmt.Fprintf(w, "zero-%d", n)
+		case "/etag":
+			w.Header().Set("ETag", `"v1"`)
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("etag-body"))
+		case "/echo-id":
+			_, _ = w.Write([]byte(r.Header.Get("X-Request-Id")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+	cm := cache.New(time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(100)
+	defer rl.Close()
+	mc := metrics.New()
+	rp := NewWithOptions(backend.URL, cm, rl, mc, Options{Logger: logger})
+
+	// 1) Vary: Accept-Encoding separates cache entries
+	reqGzip1 := httptest.NewRequest(http.MethodGet, "http://proxy.local/vary", nil)
+	reqGzip1.Header.Set("Accept-Encoding", "gzip")
+	wGzip1 := httptest.NewRecorder()
+	rp.HandleRequest(wGzip1, reqGzip1)
+
+	reqBr := httptest.NewRequest(http.MethodGet, "http://proxy.local/vary", nil)
+	reqBr.Header.Set("Accept-Encoding", "br")
+	wBr := httptest.NewRecorder()
+	rp.HandleRequest(wBr, reqBr)
+
+	reqGzip2 := httptest.NewRequest(http.MethodGet, "http://proxy.local/vary", nil)
+	reqGzip2.Header.Set("Accept-Encoding", "gzip")
+	wGzip2 := httptest.NewRecorder()
+	rp.HandleRequest(wGzip2, reqGzip2)
+
+	if wGzip1.Header().Get("X-Cache") != "MISS" || wBr.Header().Get("X-Cache") != "MISS" || wGzip2.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("unexpected Vary cache statuses: gzip1=%s br=%s gzip2=%s",
+			wGzip1.Header().Get("X-Cache"), wBr.Header().Get("X-Cache"), wGzip2.Header().Get("X-Cache"))
+	}
+	if wGzip2.Body.String() != wGzip1.Body.String() || wBr.Body.String() == wGzip1.Body.String() {
+		t.Fatalf("unexpected Vary bodies: gzip1=%q br=%q gzip2=%q",
+			wGzip1.Body.String(), wBr.Body.String(), wGzip2.Body.String())
+	}
+
+	// 2) Vary: * must never cache
+	for i := 0; i < 2; i++ {
+		w := httptest.NewRecorder()
+		rp.HandleRequest(w, httptest.NewRequest(http.MethodGet, "http://proxy.local/vary-star", nil))
+		if w.Header().Get("X-Cache") != "MISS" {
+			t.Fatalf("expected MISS for Vary: *, got %s", w.Header().Get("X-Cache"))
+		}
+	}
+	// Verify second request actually hit the backend
+	wStar := httptest.NewRecorder()
+	rp.HandleRequest(wStar, httptest.NewRequest(http.MethodGet, "http://proxy.local/vary-star", nil))
+	if wStar.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("expected Vary: * to stay uncached, got %s", wStar.Header().Get("X-Cache"))
+	}
+
+	// 3) s-maxage=1 overrides max-age=60 and expires after 1s
+	wS1 := httptest.NewRecorder()
+	rp.HandleRequest(wS1, httptest.NewRequest(http.MethodGet, "http://proxy.local/short-ttl", nil))
+	wS2 := httptest.NewRecorder()
+	rp.HandleRequest(wS2, httptest.NewRequest(http.MethodGet, "http://proxy.local/short-ttl", nil))
+	if wS2.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("expected immediate HIT for s-maxage=1, got %s", wS2.Header().Get("X-Cache"))
+	}
+	time.Sleep(1100 * time.Millisecond)
+	wS3 := httptest.NewRecorder()
+	rp.HandleRequest(wS3, httptest.NewRequest(http.MethodGet, "http://proxy.local/short-ttl", nil))
+	if wS3.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("expected MISS after s-maxage=1 expiry, got %s", wS3.Header().Get("X-Cache"))
+	}
+
+	// 4) max-age=0 must not cache
+	wZ1 := httptest.NewRecorder()
+	rp.HandleRequest(wZ1, httptest.NewRequest(http.MethodGet, "http://proxy.local/max-age-zero", nil))
+	wZ2 := httptest.NewRecorder()
+	rp.HandleRequest(wZ2, httptest.NewRequest(http.MethodGet, "http://proxy.local/max-age-zero", nil))
+	if wZ2.Header().Get("X-Cache") != "MISS" || wZ2.Body.String() == wZ1.Body.String() {
+		t.Fatalf("expected max-age=0 not to cache: z1=%q z2=%q cache=%s",
+			wZ1.Body.String(), wZ2.Body.String(), wZ2.Header().Get("X-Cache"))
+	}
+
+	// 5) ETag conditional GET returns 304 Not Modified on cache hit
+	wE1 := httptest.NewRecorder()
+	rp.HandleRequest(wE1, httptest.NewRequest(http.MethodGet, "http://proxy.local/etag", nil))
+	if wE1.Code != http.StatusOK || wE1.Header().Get("ETag") != `"v1"` {
+		t.Fatalf("expected 200 with ETag \"v1\", got %d %q", wE1.Code, wE1.Header().Get("ETag"))
+	}
+	reqE2 := httptest.NewRequest(http.MethodGet, "http://proxy.local/etag", nil)
+	reqE2.Header.Set("If-None-Match", `W/"v1"`)
+	wE2 := httptest.NewRecorder()
+	rp.HandleRequest(wE2, reqE2)
+	if wE2.Code != http.StatusNotModified || wE2.Header().Get("X-Cache") != "HIT" || wE2.Body.Len() != 0 {
+		t.Fatalf("expected 304 HIT with empty body, got code=%d cache=%s len=%d",
+			wE2.Code, wE2.Header().Get("X-Cache"), wE2.Body.Len())
+	}
+
+	// 6) X-Request-Id echoed, forwarded, sanitized, and present in slog JSON output
+	reqID := httptest.NewRequest(http.MethodGet, "http://proxy.local/echo-id", nil)
+	reqID.Header.Set("X-Request-Id", "client-trace_123")
+	wID := httptest.NewRecorder()
+	rp.HandleRequest(wID, reqID)
+	if len(wID.Header().Values("X-Request-Id")) != 1 {
+		t.Fatalf("expected exactly 1 X-Request-Id header, got %v", wID.Header().Values("X-Request-Id"))
+	}
+	if wID.Header().Get("X-Request-Id") != "client-trace_123" || wID.Body.String() != "client-trace_123" {
+		t.Fatalf("expected X-Request-Id echoed and forwarded, got hdr=%q body=%q",
+			wID.Header().Get("X-Request-Id"), wID.Body.String())
+	}
+
+	reqBadID := httptest.NewRequest(http.MethodGet, "http://proxy.local/echo-id", nil)
+	reqBadID.Header.Set("X-Request-Id", "bad id\r\ninjected")
+	wBadID := httptest.NewRecorder()
+	rp.HandleRequest(wBadID, reqBadID)
+	genID := wBadID.Header().Get("X-Request-Id")
+	if len(genID) != 32 || genID == "bad id\r\ninjected" {
+		t.Fatalf("expected invalid X-Request-Id to be replaced with 32-char hex id, got %q", genID)
+	}
+
+	if !strings.Contains(logBuf.String(), `"request_id":"client-trace_123"`) {
+		t.Fatalf("expected structured JSON log to include request_id, got:\n%s", logBuf.String())
+	}
+}
