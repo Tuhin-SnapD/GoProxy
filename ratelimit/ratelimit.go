@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const DefaultMaxIPs = 50000
+
 type IPLimiter struct {
 	timestamps []time.Time
 	limit      int
@@ -16,17 +18,28 @@ type Manager struct {
 	limiters  sync.Map
 	limit     int
 	window    time.Duration
+	maxIPs    int
+	countMu   sync.Mutex
+	count     int
 	stopChan  chan struct{}
 	closeOnce sync.Once
 }
 
 func New(requestsPerMinute int) *Manager {
+	return NewWithMaxIPs(requestsPerMinute, DefaultMaxIPs)
+}
+
+func NewWithMaxIPs(requestsPerMinute, maxIPs int) *Manager {
 	if requestsPerMinute <= 0 {
 		requestsPerMinute = 1
+	}
+	if maxIPs <= 0 {
+		maxIPs = DefaultMaxIPs
 	}
 	manager := &Manager{
 		limit:    requestsPerMinute,
 		window:   time.Minute,
+		maxIPs:   maxIPs,
 		stopChan: make(chan struct{}),
 	}
 
@@ -51,6 +64,15 @@ func (m *Manager) Limit() int {
 	return m.limit
 }
 
+func (m *Manager) TrackedIPs() int {
+	count := 0
+	m.limiters.Range(func(_, _ interface{}) bool {
+		count++
+		return true
+	})
+	return count
+}
+
 func (m *Manager) getOrCreateLimiter(ip string) *IPLimiter {
 	if value, ok := m.limiters.Load(ip); ok {
 		return value.(*IPLimiter)
@@ -62,8 +84,66 @@ func (m *Manager) getOrCreateLimiter(ip string) *IPLimiter {
 		window:     m.window,
 	}
 
-	actual, _ := m.limiters.LoadOrStore(ip, candidate)
+	m.countMu.Lock()
+	if value, ok := m.limiters.Load(ip); ok {
+		m.countMu.Unlock()
+		return value.(*IPLimiter)
+	}
+	if m.count >= m.maxIPs {
+		m.evictLocked(time.Now())
+	}
+	actual, loaded := m.limiters.LoadOrStore(ip, candidate)
+	if !loaded {
+		m.count++
+	}
+	m.countMu.Unlock()
 	return actual.(*IPLimiter)
+}
+
+// evictLocked drops inactive limiters first, then evicts the least-recently-active IP.
+// Caller must hold m.countMu.
+func (m *Manager) evictLocked(now time.Time) {
+	cutoff := now.Add(-m.window)
+	removed := 0
+	var oldestKey any
+	var oldestTime time.Time
+
+	m.limiters.Range(func(key, value interface{}) bool {
+		limiter := value.(*IPLimiter)
+		limiter.mutex.RLock()
+		var last time.Time
+		if len(limiter.timestamps) > 0 {
+			last = limiter.timestamps[len(limiter.timestamps)-1]
+		}
+		limiter.mutex.RUnlock()
+
+		if last.IsZero() || !last.After(cutoff) {
+			if _, deleted := m.limiters.LoadAndDelete(key); deleted {
+				removed++
+			}
+			return true
+		}
+		if oldestKey == nil || last.Before(oldestTime) {
+			oldestKey = key
+			oldestTime = last
+		}
+		return true
+	})
+
+	if removed > 0 {
+		m.count -= removed
+		if m.count < 0 {
+			m.count = 0
+		}
+	}
+	if m.count >= m.maxIPs && oldestKey != nil {
+		if _, deleted := m.limiters.LoadAndDelete(oldestKey); deleted {
+			m.count--
+			if m.count < 0 {
+				m.count = 0
+			}
+		}
+	}
 }
 
 func (m *Manager) cleanup() {
@@ -82,6 +162,7 @@ func (m *Manager) cleanup() {
 
 func (m *Manager) removeInactiveLimiters() {
 	cutoff := time.Now().Add(-10 * time.Minute)
+	removed := 0
 
 	m.limiters.Range(func(key, value interface{}) bool {
 		limiter := value.(*IPLimiter)
@@ -90,11 +171,22 @@ func (m *Manager) removeInactiveLimiters() {
 		limiter.mutex.RUnlock()
 
 		if !hasRecent {
-			m.limiters.Delete(key)
+			if _, deleted := m.limiters.LoadAndDelete(key); deleted {
+				removed++
+			}
 		}
 
 		return true
 	})
+
+	if removed > 0 {
+		m.countMu.Lock()
+		m.count -= removed
+		if m.count < 0 {
+			m.count = 0
+		}
+		m.countMu.Unlock()
+	}
 }
 
 func (m *Manager) Close() {

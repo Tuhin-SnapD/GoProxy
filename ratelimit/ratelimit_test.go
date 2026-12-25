@@ -54,3 +54,19 @@ func TestConcurrentFirstAccessNoRace(t *testing.T) {
 		t.Fatalf("expected exactly 5 allowed requests under concurrency, got %d", allowed)
 	}
 }
+
+func TestMaxIPsCapEviction(t *testing.T) {
+	m := NewWithMaxIPs(5, 3)
+	defer m.Close()
+
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"} {
+		if !m.Allow(ip) {
+			t.Fatalf("expected %s to be allowed", ip)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	if got := m.TrackedIPs(); got > 3 {
+		t.Fatalf("expected tracked IPs <= 3, got %d", got)
+	}
+}

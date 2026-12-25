@@ -1,55 +1,58 @@
-.PHONY: build clean test run-proxy run-backend help
+.PHONY: build build-windows clean vet test test-race smoke run-proxy run-backend docker-up docker-down help
 
-# Default target
 all: build
 
-# Build the project
 build:
 	@echo "Building GoProxy..."
-	@go mod tidy
-	@go build -o goproxy main.go
-	@go build -tags testserver -o test_server test_server.go
+	@go build -trimpath -ldflags="-s -w" -o goproxy .
+	@go build -tags testserver -trimpath -ldflags="-s -w" -o test_server test_server.go
 	@echo "Build complete!"
 
-# Build for Windows
 build-windows:
 	@echo "Building GoProxy for Windows..."
-	@go mod tidy
-	@go build -o goproxy.exe main.go
-	@go build -tags testserver -o test_server.exe test_server.go
+	@go build -trimpath -ldflags="-s -w" -o goproxy.exe .
+	@go build -tags testserver -trimpath -ldflags="-s -w" -o test_server.exe test_server.go
 	@echo "Build complete!"
 
-# Clean build artifacts
 clean:
-	@echo "Cleaning build artifacts..."
-	@rm -f goproxy goproxy.exe
-	@rm -f test_server test_server.exe
-	@echo "Clean complete!"
+	@rm -f goproxy goproxy.exe test_server test_server.exe coverage.out
 
-# Run the proxy server
+vet:
+	@go vet ./...
+
+test: vet
+	@go test -v ./...
+
+test-race:
+	@go test -race ./...
+
+smoke:
+	@curl -sf http://localhost:8080/health && echo ""
+	@curl -sf http://localhost:8080/ready && echo ""
+	@curl -sf http://localhost:8080/metrics.json
+
 run-proxy:
-	@echo "Starting proxy server..."
-	@./goproxy
+	@./goproxy -backend http://localhost:8081
 
-# Run the test backend server
 run-backend:
-	@echo "Starting test backend server..."
 	@./test_server
 
-# Test the proxy (requires both servers running)
-test:
-	@echo "Testing proxy server..."
-	@curl -s http://localhost:8080/health
-	@echo "\nTesting metrics endpoint..."
-	@curl -s http://localhost:8080/metrics
+docker-up:
+	@docker compose up -d --build
 
-# Show help
+docker-down:
+	@docker compose down
+
 help:
 	@echo "Available targets:"
-	@echo "  build         - Build the project"
-	@echo "  build-windows - Build for Windows"
-	@echo "  clean         - Clean build artifacts"
-	@echo "  run-proxy     - Run the proxy server"
-	@echo "  run-backend   - Run the test backend server"
-	@echo "  test          - Test the proxy server"
-	@echo "  help          - Show this help" 
+	@echo "  build         - Build proxy and test backend binaries"
+	@echo "  build-windows - Build Windows .exe binaries"
+	@echo "  clean         - Remove build artifacts"
+	@echo "  vet           - Run go vet"
+	@echo "  test          - Run go vet and automated unit/integration tests"
+	@echo "  test-race     - Run tests with race detector (requires CGO)"
+	@echo "  smoke         - Smoke-test live endpoints on localhost:8080"
+	@echo "  run-proxy     - Run GoProxy locally on :8080"
+	@echo "  run-backend   - Run test backend locally on :8081"
+	@echo "  docker-up     - Start backend + proxy + Prometheus via Docker Compose"
+	@echo "  docker-down   - Stop Docker Compose stack"
