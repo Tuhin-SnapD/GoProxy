@@ -115,6 +115,68 @@ func TestProxyCachingHeadersAndBypass(t *testing.T) {
 	}
 }
 
+func TestProxyRangeRequestsBypassCache(t *testing.T) {
+	const content = "0123456789"
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"version-1"`)
+		w.Header().Set("X-Range-Seen", r.Header.Get("Range"))
+		w.Header().Set("X-If-Range-Seen", r.Header.Get("If-Range"))
+		http.ServeContent(w, r, "data.txt", time.Time{}, strings.NewReader(content))
+	}))
+	defer backend.Close()
+
+	cm := cache.New(time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(100)
+	defer rl.Close()
+	rp := NewWithOptions(backend.URL, cm, rl, metrics.New(), Options{MaxCacheBodyBytes: 1024})
+	request := func(byteRange, ifRange string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://proxy.local/data.txt", nil)
+		if byteRange != "" {
+			req.Header.Set("Range", byteRange)
+		}
+		if ifRange != "" {
+			req.Header.Set("If-Range", ifRange)
+		}
+		rec := httptest.NewRecorder()
+		rp.HandleRequest(rec, req)
+		return rec
+	}
+
+	if rec := request("", ""); rec.Header().Get("X-Cache") != "MISS" || rec.Code != http.StatusOK || rec.Body.String() != content {
+		t.Fatalf("warming cache: X-Cache=%q, status=%d, body=%q", rec.Header().Get("X-Cache"), rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct {
+		name      string
+		byteRange string
+		ifRange   string
+		status    int
+		body      string
+	}{
+		{name: "Range", byteRange: "bytes=0-1", status: http.StatusPartialContent, body: "01"},
+		{name: "matching If-Range", byteRange: "bytes=2-3", ifRange: `"version-1"`, status: http.StatusPartialContent, body: "23"},
+		{name: "If-Range alone", ifRange: `"version-1"`, status: http.StatusOK, body: content},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := request(tc.byteRange, tc.ifRange)
+			if rec.Header().Get("X-Cache") != "BYPASS" || rec.Code != tc.status || rec.Body.String() != tc.body {
+				t.Errorf("X-Cache=%q, status=%d, body=%q; want BYPASS, %d, %q", rec.Header().Get("X-Cache"), rec.Code, rec.Body.String(), tc.status, tc.body)
+			}
+			if got := rec.Header().Get("X-Range-Seen"); got != tc.byteRange {
+				t.Errorf("backend saw Range %q, want %q", got, tc.byteRange)
+			}
+			if got := rec.Header().Get("X-If-Range-Seen"); got != tc.ifRange {
+				t.Errorf("backend saw If-Range %q, want %q", got, tc.ifRange)
+			}
+		})
+	}
+
+	if rec := request("", ""); rec.Header().Get("X-Cache") != "HIT" || rec.Code != http.StatusOK || rec.Body.String() != content {
+		t.Errorf("plain request after ranges: X-Cache=%q, status=%d, body=%q", rec.Header().Get("X-Cache"), rec.Code, rec.Body.String())
+	}
+}
+
 func TestRateLimitAndTrustProxyHeaders(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
