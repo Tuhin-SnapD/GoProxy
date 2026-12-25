@@ -1,12 +1,12 @@
 # GoProxy – reverse proxy with caching, rate limiting, and observability
 
-![GoProxy Dashboard](./landing.png)
-
 [![CI](https://github.com/Tuhin-SnapD/GoProxy/actions/workflows/central-ci.yml/badge.svg)](https://github.com/Tuhin-SnapD/GoProxy/actions/workflows/central-ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.21%2B-00ADD8.svg)](go.mod)
 
 GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, sliding-window per-IP rate limiting, Prometheus and JSON observability, structured logging (`log/slog`), request correlation IDs (`X-Request-Id`), an embedded dashboard UI, and automated unit/integration tests.
+
+![GoProxy Dashboard](./landing.png)
 
 > **Scope:** GoProxy is a single-process reverse proxy designed for learning, local development, internal services, and lightweight edge deployments. It serves plain HTTP (terminate TLS in front of it with Caddy, Nginx, or a load balancer), stores cache/rate-limit state in memory, and routes to a single upstream backend.
 
@@ -193,4 +193,4 @@ curl -s http://localhost:8080/metrics.json
 ```
 
 ## License
-MIT
+[MIT](LICENSE)
