@@ -26,7 +26,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 - Emits **`X-Cache`** (`HIT`, `MISS`, or `BYPASS`) and **`Age`** headers.
 
 ### Protection & Security
-- Sliding-window per-IP rate limiting with `Retry-After` headers on `429 Too Many Requests` and a bounded tracked-IP map (`DefaultMaxIPs = 50,000`, inactive-first eviction).
+- Sliding-window per-IP rate limiting with `Retry-After` headers on `429 Too Many Requests`.
 - Safe client IP extraction: ignores `X-Forwarded-For` and `X-Real-IP` unless **`-trust-proxy`** is explicitly enabled (prevents header-spoofing bypass).
 - Fixes `X-Forwarded-Host` (reads `req.Host`) and sets `X-Forwarded-Proto`.
 - Slowloris/header limits (`ReadHeaderTimeout: 10s`, `MaxHeaderBytes: 1 MiB`) and graceful shutdown via `server.Shutdown`.
@@ -44,7 +44,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
   - `goproxy_response_time_samples`, `goproxy_uptime_seconds` (`gauge`)
 - **JSON metrics** at `/metrics.json` and **recent request ring buffer** (last 200 requests) at `/requests.json`.
 - **Health & readiness probes:** `/health` (returns `OK` or JSON with `Accept: application/json`) and `/ready` (TCP reachability probe to backend).
-- **Multi-View Embedded Dashboard:** Dark/light theme toggle, clean server-backed SPA routes (`/`, `/dashboard/logs`, `/dashboard/metrics`, `/dashboard/health`), interactive per-request latency area chart with hover tooltips, traffic breakdown bars, searchable/filterable Request Logs Explorer with JSON export and copyable `Request ID`, structured Metrics Explorer (`Table` / `Prometheus` / `JSON` views), Health & Readiness Console with live RTT probes, and full HTML escaping to prevent XSS.
+- **Embedded Dashboard (`/`):** Dark/light theme toggle, balanced KPI cards, live health indicator, per-request latency area chart with hover tooltips, traffic breakdown bars, searchable/filterable request table (`All`, `HIT`, `MISS`, `Bypass`, `429`, `5xx`), expandable row details (including `Request ID`), and full HTML escaping to prevent XSS.
 
 ---
 
@@ -68,16 +68,11 @@ Override the proxy port:
 run.bat 9090
 ```
 
-### Docker Compose (Full Stack + Prometheus)
+### Docker Compose
 ```bash
-docker compose up -d --build
+docker-compose up -d
 ```
-Starts the test backend (`:8081`), GoProxy (`:8080`), and Prometheus (`:9090`, scraping `proxy:8080/metrics` every 5s via [prometheus.yml](prometheus.yml)).
-
-Stop the stack:
-```bash
-docker compose down
-```
+Starts the test backend (`:8081`), GoProxy (`:8080`), and optional Prometheus (`:9090`).
 
 ### Build & Run Manually
 ```bash
@@ -131,13 +126,10 @@ Expose only proxy traffic (and `/health`) publicly, keep observability on an int
 | `/proxy` | Proxy port | Proxy port | `307` redirect to `/proxy/` |
 | `/health` | Proxy port | Both ports | Liveness probe (`OK` or JSON when `Accept: application/json`) |
 | `/ready` | Proxy port | Admin port | Readiness probe (backend TCP dial, `200` / `503`) |
-| `/` | Proxy port | Admin port | Embedded Dashboard — Overview |
-| `/dashboard/logs` (alias `/logs`) | Proxy port | Admin port | Embedded Dashboard — Request Logs Explorer |
-| `/dashboard/metrics` | Proxy port | Admin port | Embedded Dashboard — Metrics Explorer (`Table` / `Prometheus` / `JSON`) |
-| `/dashboard/health` | Proxy port | Admin port | Embedded Dashboard — Health & Readiness Console |
-| `/metrics` | Proxy port | Admin port | Raw Prometheus text exposition format |
-| `/metrics.json` | Proxy port | Admin port | Raw JSON metrics snapshot (incl. `p50`/`p95`/`p99`) |
-| `/requests.json` | Proxy port | Admin port | Raw recent request ring buffer (last 200 entries) |
+| `/` | Proxy port | Admin port | Embedded GoProxy Dashboard UI |
+| `/metrics` | Proxy port | Admin port | Prometheus text exposition format |
+| `/metrics.json` | Proxy port | Admin port | JSON metrics snapshot (incl. `p50`/`p95`/`p99`) |
+| `/requests.json` | Proxy port | Admin port | Recent request ring buffer (last 200 entries) |
 | `/favicon.ico` | Proxy port | Both ports | Returns `204 No Content` |
 
 ---
@@ -148,8 +140,6 @@ Expose only proxy traffic (and `/health`) publicly, keep observability on an int
 GoProxy includes unit and integration tests across `cache`, `metrics`, `proxy`, and `ratelimit`:
 
 ```bash
-make test         # runs go vet ./... && go test -v ./...
-# or directly:
 go vet ./...
 go test -v ./...
 ```
@@ -161,7 +151,7 @@ go test -race ./...
 
 The test suite covers:
 - Cache TTL expiry, deep-copy isolation, `maxEntries` eviction, `Clear()` concurrency safety.
-- Rate-limiter sliding window enforcement, `Retry-After`, concurrent first-access safety (`LoadOrStore`), `maxIPs` cap eviction, idempotent `Close()`.
+- Rate-limiter sliding window enforcement, `Retry-After`, concurrent first-access safety (`LoadOrStore`), idempotent `Close()`.
 - Metrics counters, percentile calculations (`p50`/`p95`/`p99`), Prometheus output types, and ring-buffer wrap-around.
 - Proxy `X-Cache` (`HIT`/`MISS`/`BYPASS`), `Age`, `X-Forwarded-Host`, `Authorization` bypass, `Cache-Control` (`no-store`, `s-maxage`, `max-age`, `max-age=0`), `Vary` headers (incl. `Vary: *`), `ETag` / `If-None-Match` (`304 Not Modified`), oversized body streaming without caching, `X-Request-Id` generation & sanitization, `slog` JSON output, `-trust-proxy` IP-spoofing protection, `5xx` error counting, and backend-down `502 Bad Gateway`.
 
@@ -181,27 +171,51 @@ curl -s http://localhost:8080/metrics.json
 - **No TLS listener:** terminate HTTPS at a reverse proxy (Caddy/Nginx/ALB) in front of GoProxy.
 - **In-memory single-process state:** cache, rate-limit counters, and metrics are not persisted across restarts or shared across replicas.
 - **Single upstream backend:** no routing rules, load balancing, or circuit breaker.
+- **Rate-limiter IP map cap:** inactive IPs are swept every 5 minutes (10-minute inactivity cutoff), with no hard cap on distinct tracked IPs.
+- **No protocol upgrades yet:** WebSocket/h2c requests through `/proxy/` fail with `502` because the response wrapper cannot be hijacked (issue #7).
+- **Cache key is the URL plus `Vary` only:** a request carrying a `Cookie` is cached like any other, so a response that varies by session can be served to the next client (issue #8). `Range` requests are answered from the cached full body (issue #9).
+- **Fixed server timeouts:** read and write timeouts are 30s, so a response that streams for longer is cut mid-flight (issue #14).
+- **Entry-count cache limit:** memory is bounded by `-max-cache-entries`, not by bytes (issue #13).
 
 ---
 
 ## Project Structure
 ```text
 .
-├── main.go              # CLI flags, slog setup, split admin/proxy servers, SPA routes, graceful shutdown
-├── cache/               # Thread-safe TTL cache with max-entry eviction & Vary index (+ tests)
-├── metrics/             # Atomic counters, latency ring buffer, Prometheus & JSON handlers (+ tests)
-├── proxy/               # Reverse proxy, Cache-Control/Vary/ETag, X-Request-Id, slog logging (+ tests)
-├── ratelimit/           # Sliding-window per-IP rate limiter with max-IP cap (+ tests)
-├── ui/index.html        # Multi-view XSS-safe observability dashboard
+├── main.go              # CLI flags, slog setup, split admin/proxy servers, graceful shutdown
+├── cache/               # Thread-safe TTL cache with max-entry eviction & Vary index
+├── metrics/             # Atomic counters, latency ring buffer, Prometheus & JSON handlers
+├── proxy/               # Reverse proxy, Cache-Control/Vary/ETag, X-Request-Id, slog logging
+├── ratelimit/           # Sliding-window per-IP rate limiter
+├── ui/index.html        # Embedded XSS-safe observability dashboard
 ├── test_server.go       # Bundled test backend (-tags testserver)
-├── Dockerfile           # Hardened non-root multi-stage proxy image
+├── Dockerfile           # Proxy container image
 ├── Dockerfile.backend   # Test backend container image
-├── docker-compose.yml   # Local stack (backend + proxy + Prometheus)
-├── prometheus.yml       # Prometheus scrape config targeting proxy:8080/metrics
-├── Makefile             # build, vet, test, test-race, smoke, docker-up/down
-├── example_config.json  # Reference config schema (runtime currently uses CLI flags)
+├── docker-compose.yml   # Local stack (backend + proxy + optional Prometheus)
+├── prometheus.yml       # Sample Prometheus scrape config
 └── run.bat / stop.bat / build.bat / test.bat
 ```
+
+## Contributing
+
+Contributions are welcome, including small ones.
+
+- Start from the issues labelled [`good first issue`](https://github.com/Tuhin-SnapD/GoProxy/labels/good%20first%20issue). Each one names the file and function to change, why it matters, and the test that proves the fix. [`help wanted`](https://github.com/Tuhin-SnapD/GoProxy/labels/help%20wanted) issues need a design call as well as code.
+- Comment on the issue before opening a PR, so two people do not solve the same thing.
+- [CONTRIBUTING.md](CONTRIBUTING.md) has the dev setup, the conventions (standard library only, table tests, one issue per PR) and what CI runs.
+- Found a security problem? Use the private reporting link in [SECURITY.md](SECURITY.md), not a public issue.
+
+Roughly in order of size:
+
+| Issue | Change | Size |
+| --- | --- | --- |
+| [#3](https://github.com/Tuhin-SnapD/GoProxy/issues/3) | Honour the response `Expires` header in `resolveCacheTTL` | small |
+| [#4](https://github.com/Tuhin-SnapD/GoProxy/issues/4) | Add `rate_limit_per_min` and `cache_ttl_seconds` to `/metrics` | small |
+| [#5](https://github.com/Tuhin-SnapD/GoProxy/issues/5) | `example_config.json` describes options the binary never reads | small |
+| [#6](https://github.com/Tuhin-SnapD/GoProxy/issues/6) | Reject invalid flag values instead of silently coercing them | small |
+| [#7](https://github.com/Tuhin-SnapD/GoProxy/issues/7) | Make Upgrade/WebSocket requests work through the proxy | medium |
+| [#8](https://github.com/Tuhin-SnapD/GoProxy/issues/8) | Stop caching responses to requests that carry a `Cookie` | medium |
+| [#11](https://github.com/Tuhin-SnapD/GoProxy/issues/11) | Keep the `Vary` index in step with cache eviction | medium |
 
 ## License
 [MIT](LICENSE)
