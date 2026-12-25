@@ -1,0 +1,63 @@
+name: Bug report
+description: Something behaves differently from what the README says it does
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A reproduction is what makes a bug fixable here: the flags GoProxy was started with, the request you sent, and what came back. Issues without one usually stall.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you observed, and what you expected instead.
+      placeholder: A GET to /proxy/x is served from cache even though the origin sent Expires in the past...
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The exact command that starts GoProxy (all flags), the request, and the response. A failing Go test is even better.
+      render: shell
+      placeholder: |
+        ./goproxy -backend http://localhost:8081 -cache-ttl 5m
+        curl -i http://localhost:8080/proxy/thing
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and response headers
+      description: The proxy log line for the request (JSON or text), plus headers such as X-Cache, Age, X-Request-Id.
+      render: shell
+    validations:
+      required: false
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or version
+      description: Output of `git rev-parse --short HEAD`, or the release tag.
+    validations:
+      required: true
+  - type: input
+    id: go-version
+    attributes:
+      label: Go version
+      description: Output of `go version`.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - caching
+        - proxy / routing
+        - rate limiting
+        - metrics / dashboard
+        - docker / compose
+        - documentation
+        - other
+    validations:
+      required: true
