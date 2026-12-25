@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,9 @@ const (
 	maxResponseSamples = 1000
 	maxRecentRequests  = 200
 )
+
+// Prometheus text labels escape backslashes, double quotes, and line feeds.
+var prometheusLabelEscaper = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n")
 
 type Collector struct {
 	totalRequests   int64
@@ -267,6 +271,18 @@ goproxy_response_time_samples %d
 # HELP goproxy_uptime_seconds Server uptime in seconds
 # TYPE goproxy_uptime_seconds gauge
 goproxy_uptime_seconds %d
+
+# HELP goproxy_rate_limit_per_min Configured request limit per IP per minute
+# TYPE goproxy_rate_limit_per_min gauge
+goproxy_rate_limit_per_min %d
+
+# HELP goproxy_cache_ttl_seconds Configured maximum cache lifetime in seconds
+# TYPE goproxy_cache_ttl_seconds gauge
+goproxy_cache_ttl_seconds %g
+
+# HELP goproxy_backend_info Configured upstream backend
+# TYPE goproxy_backend_info gauge
+goproxy_backend_info{backend="%s"} 1
 `,
 		s.TotalRequests,
 		s.CacheHits,
@@ -282,6 +298,9 @@ goproxy_uptime_seconds %d
 		s.P99ResponseTimeMs,
 		s.ResponseTimeSamples,
 		s.UptimeSeconds,
+		s.RateLimitPerMin,
+		s.CacheTTLSeconds,
+		prometheusLabelEscaper.Replace(s.BackendURL),
 	)
 
 	_, _ = w.Write([]byte(out))
