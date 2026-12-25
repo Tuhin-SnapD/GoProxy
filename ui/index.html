@@ -1355,7 +1355,17 @@
           txt.textContent = ok ? 'Healthy' : 'Offline';
         }
 
-        function switchView(view) {
+        function resolveViewFromLocation() {
+          const h = window.location.hash.replace('#', '').toLowerCase();
+          if (['overview', 'logs', 'metrics', 'health'].includes(h)) return h;
+          const p = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+          if (p === '/logs' || p === '/dashboard/logs') return 'logs';
+          if (p === '/dashboard/metrics') return 'metrics';
+          if (p === '/dashboard/health') return 'health';
+          return 'overview';
+        }
+
+        function switchView(view, updateURL = true) {
           const valid = ['overview', 'logs', 'metrics', 'health'];
           if (!valid.includes(view)) view = 'overview';
           state.view = view;
@@ -1365,8 +1375,11 @@
           document.querySelectorAll('.view').forEach((el) => {
             el.classList.toggle('active', el.id === `view-${view}`);
           });
-          if (window.location.hash !== `#${view}`) {
-            history.replaceState(null, '', `#${view}`);
+          if (updateURL) {
+            const targetPath = view === 'overview' ? '/' : `/dashboard/${view}`;
+            if (window.location.pathname !== targetPath || window.location.hash !== '') {
+              history.pushState({ view }, '', targetPath);
+            }
           }
           if (view === 'overview') drawLatencyChart();
           if (view === 'metrics') fetchPrometheusMetrics();
@@ -1850,9 +1863,13 @@
           });
         });
 
+        window.addEventListener('popstate', () => {
+          switchView(resolveViewFromLocation(), false);
+        });
+
         window.addEventListener('hashchange', () => {
           const h = window.location.hash.replace('#', '');
-          if (h) switchView(h);
+          if (h) switchView(h, false);
         });
 
         let resizeTimer = null;
@@ -1863,8 +1880,7 @@
           }, 120);
         });
 
-        const initial = window.location.hash.replace('#', '') || 'overview';
-        switchView(initial);
+        switchView(resolveViewFromLocation(), false);
         refreshAll();
         startPolling();
       })();

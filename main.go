@@ -113,6 +113,16 @@ func main() {
 		if err != nil {
 			logger.Warn("UI assets not available", "error", err)
 		} else {
+			indexHTML, readErr := fs.ReadFile(uiSub, "index.html")
+			serveIndex := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if readErr != nil {
+					http.Error(w, "UI unavailable", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				_, _ = w.Write(indexHTML)
+			}))
 			fileServer := http.FileServer(http.FS(uiSub))
 			m.Handle("/", securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html") {
@@ -120,6 +130,10 @@ func main() {
 				}
 				fileServer.ServeHTTP(w, r)
 			})))
+			// Clean SPA routes so direct links work everywhere (even if #fragments are stripped)
+			for _, route := range []string{"/dashboard", "/dashboard/", "/dashboard/overview", "/dashboard/logs", "/dashboard/metrics", "/dashboard/health", "/logs"} {
+				m.Handle(route, serveIndex)
+			}
 		}
 		m.Handle("/metrics", securityHeaders(http.HandlerFunc(metricsCollector.HandleMetrics)))
 		m.Handle("/metrics.json", securityHeaders(http.HandlerFunc(metricsCollector.HandleJSONMetrics)))
