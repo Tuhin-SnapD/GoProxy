@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -39,7 +41,11 @@ type Config struct {
 var embeddedUI embed.FS
 
 func main() {
-	config := parseFlags()
+	config, err := parseFlags(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	logger := initLogger(config.LogFormat)
 	slog.SetDefault(logger)
 
@@ -249,19 +255,50 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func parseFlags() *Config {
-	port := flag.String("port", "8080", "Port for proxy traffic")
-	adminPort := flag.String("admin-port", "", "Optional separate port for UI, /metrics, /metrics.json, /requests.json, and /ready (recommended for production)")
-	backendURL := flag.String("backend", "http://localhost:8081", "Backend URL to proxy to")
-	rateLimitPerMin := flag.Int("rate-limit", 100, "Rate limit per IP per minute")
-	cacheTTL := flag.Duration("cache-ttl", 5*time.Minute, "Maximum cache TTL for GET responses")
-	maxCacheEntries := flag.Int("max-cache-entries", cache.DefaultMaxEntries, "Maximum number of cached responses")
-	maxCacheBodyBytes := flag.Int("max-cache-body-bytes", proxy.DefaultMaxCacheBodyBytes, "Maximum response body size to cache in bytes")
-	trustProxyHeaders := flag.Bool("trust-proxy", false, "Trust X-Forwarded-For and X-Real-IP headers for client IP")
-	upstreamTimeout := flag.Duration("upstream-timeout", proxy.DefaultUpstreamTimeout, "Timeout waiting for backend response headers")
-	logFormat := flag.String("log-format", "json", "Structured log format: json or text")
+func parseFlags(args []string) (*Config, error) {
+	flags := flag.NewFlagSet("goproxy", flag.ContinueOnError)
+	port := flags.String("port", "8080", "Port for proxy traffic")
+	adminPort := flags.String("admin-port", "", "Optional separate port for UI, /metrics, /metrics.json, /requests.json, and /ready (recommended for production)")
+	backendURL := flags.String("backend", "http://localhost:8081", "Backend URL to proxy to")
+	rateLimitPerMin := flags.Int("rate-limit", 100, "Rate limit per IP per minute")
+	cacheTTL := flags.Duration("cache-ttl", 5*time.Minute, "Maximum cache TTL for GET responses")
+	maxCacheEntries := flags.Int("max-cache-entries", cache.DefaultMaxEntries, "Maximum number of cached responses")
+	maxCacheBodyBytes := flags.Int("max-cache-body-bytes", proxy.DefaultMaxCacheBodyBytes, "Maximum response body size to cache in bytes")
+	trustProxyHeaders := flags.Bool("trust-proxy", false, "Trust X-Forwarded-For and X-Real-IP headers for client IP")
+	upstreamTimeout := flags.Duration("upstream-timeout", proxy.DefaultUpstreamTimeout, "Timeout waiting for backend response headers")
+	logFormat := flags.String("log-format", "json", "Structured log format: json or text")
 
-	flag.Parse()
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if *rateLimitPerMin < 1 {
+		return nil, fmt.Errorf("-rate-limit must be at least 1")
+	}
+	if *cacheTTL <= 0 {
+		return nil, fmt.Errorf("-cache-ttl must be greater than 0")
+	}
+	if *maxCacheEntries < 1 {
+		return nil, fmt.Errorf("-max-cache-entries must be at least 1")
+	}
+	if *maxCacheBodyBytes < 1 {
+		return nil, fmt.Errorf("-max-cache-body-bytes must be at least 1")
+	}
+	if *upstreamTimeout <= 0 {
+		return nil, fmt.Errorf("-upstream-timeout must be greater than 0")
+	}
+	portNumber, err := parsePortFlag("port", *port)
+	if err != nil {
+		return nil, err
+	}
+	if *adminPort != "" {
+		adminPortNumber, err := parsePortFlag("admin-port", *adminPort)
+		if err != nil {
+			return nil, err
+		}
+		if adminPortNumber == portNumber {
+			return nil, fmt.Errorf("-admin-port must differ from -port")
+		}
+	}
 
 	return &Config{
 		Port:              *port,
@@ -274,5 +311,13 @@ func parseFlags() *Config {
 		TrustProxyHeaders: *trustProxyHeaders,
 		UpstreamTimeout:   *upstreamTimeout,
 		LogFormat:         *logFormat,
+	}, nil
+}
+
+func parsePortFlag(name, value string) (int, error) {
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("-%s must be between 1 and 65535", name)
 	}
+	return port, nil
 }
