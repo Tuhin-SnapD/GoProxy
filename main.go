@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -273,6 +274,31 @@ func parseFlags(args []string) (*Config, error) {
 	if *rateLimitPerMin < 1 {
 		return nil, fmt.Errorf("-rate-limit must be at least 1")
 	}
+	if *cacheTTL <= 0 {
+		return nil, fmt.Errorf("-cache-ttl must be greater than 0")
+	}
+	if *maxCacheEntries < 1 {
+		return nil, fmt.Errorf("-max-cache-entries must be at least 1")
+	}
+	if *maxCacheBodyBytes < 1 {
+		return nil, fmt.Errorf("-max-cache-body-bytes must be at least 1")
+	}
+	if *upstreamTimeout <= 0 {
+		return nil, fmt.Errorf("-upstream-timeout must be greater than 0")
+	}
+	portNumber, err := parsePortFlag("port", *port)
+	if err != nil {
+		return nil, err
+	}
+	if *adminPort != "" {
+		adminPortNumber, err := parsePortFlag("admin-port", *adminPort)
+		if err != nil {
+			return nil, err
+		}
+		if adminPortNumber == portNumber {
+			return nil, fmt.Errorf("-admin-port must differ from -port")
+		}
+	}
 
 	return &Config{
 		Port:              *port,
@@ -286,4 +312,12 @@ func parseFlags(args []string) (*Config, error) {
 		UpstreamTimeout:   *upstreamTimeout,
 		LogFormat:         *logFormat,
 	}, nil
+}
+
+func parsePortFlag(name, value string) (int, error) {
+	port, err := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("-%s must be between 1 and 65535", name)
+	}
+	return port, nil
 }
