@@ -171,7 +171,7 @@ curl -s http://localhost:8080/metrics.json
 - **No TLS listener:** terminate HTTPS at a reverse proxy (Caddy/Nginx/ALB) in front of GoProxy.
 - **In-memory single-process state:** cache, rate-limit counters, and metrics are not persisted across restarts or shared across replicas.
 - **Single upstream backend:** no routing rules, load balancing, or circuit breaker.
-- **Rate-limiter IP map cap:** inactive IPs are swept every 5 minutes (10-minute inactivity cutoff), with no hard cap on distinct tracked IPs.
+- **Rate-limiter IP map cap:** tracked IPs are capped at 50000 with inactive-first eviction and swept every 5 minutes, but the cap is not configurable and not reported on `/metrics` yet (issue #15).
 - **No protocol upgrades yet:** WebSocket/h2c requests through `/proxy/` fail with `502` because the response wrapper cannot be hijacked (issue #7).
 - **Cache key is the URL plus `Vary` only:** a request carrying a `Cookie` is cached like any other, so a response that varies by session can be served to the next client (issue #8). `Range` requests are answered from the cached full body (issue #9).
 - **Fixed server timeouts:** read and write timeouts are 30s, so a response that streams for longer is cut mid-flight (issue #14).
@@ -216,6 +216,7 @@ Roughly in order of size:
 | [#7](https://github.com/Tuhin-SnapD/GoProxy/issues/7) | Make Upgrade/WebSocket requests work through the proxy | medium |
 | [#8](https://github.com/Tuhin-SnapD/GoProxy/issues/8) | Stop caching responses to requests that carry a `Cookie` | medium |
 | [#11](https://github.com/Tuhin-SnapD/GoProxy/issues/11) | Keep the `Vary` index in step with cache eviction | medium |
+| [#15](https://github.com/Tuhin-SnapD/GoProxy/issues/15) | Wire the rate-limit IP cap to a flag and to `/metrics` | small |
 
 ## License
 [MIT](LICENSE)
