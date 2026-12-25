@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose a capability GoProxy does not have
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: The traffic pattern or deployment where GoProxy falls short. Describe the problem, not the fix.
+      placeholder: We run GoProxy in front of an API that streams events; clients disconnect after 30 seconds...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like it to do
+      description: The behaviour, the flag or route that would configure it, and its default.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead
+      description: A workaround, another proxy, or nothing.
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      description: GoProxy is deliberately one process with in-memory state, one upstream and no TLS listener (see Known Limitations in the README).
+      options:
+        - label: The proposal fits those constraints, or the issue explains why it should change them.
+          required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: How a test would prove it works
+      description: The test you would expect to see in the PR.
+    validations:
+      required: false
