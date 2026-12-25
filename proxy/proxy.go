@@ -411,6 +411,10 @@ func requestAllowsCache(r *http.Request) bool {
 	if r.Header.Get("Authorization") != "" {
 		return false
 	}
+	// The backend decides how to serve range and conditional range requests.
+	if r.Header.Get("Range") != "" || r.Header.Get("If-Range") != "" {
+		return false
+	}
 	cc := strings.ToLower(r.Header.Get("Cache-Control"))
 	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") {
 		return false
