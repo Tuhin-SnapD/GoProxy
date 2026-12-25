@@ -12,7 +12,7 @@ import (
 func TestSnapshotAndHandlers(t *testing.T) {
 	c := New()
 	c.SetCacheSizeFunc(func() int { return 7 })
-	c.SetConfig("http://localhost:8081", 100, 5*time.Minute)
+	c.SetConfig("http://localhost:8081", 100, 5*time.Minute+125*time.Millisecond)
 
 	c.IncrementTotalRequests()
 	c.IncrementTotalRequests()
@@ -54,6 +54,18 @@ func TestSnapshotAndHandlers(t *testing.T) {
 	if !strings.Contains(body, "goproxy_cache_entries 7") {
 		t.Fatalf("expected goproxy_cache_entries 7 in metrics:\n%s", body)
 	}
+	for _, line := range []string{
+		"# TYPE goproxy_rate_limit_per_min gauge",
+		"goproxy_rate_limit_per_min 100",
+		"# TYPE goproxy_cache_ttl_seconds gauge",
+		"goproxy_cache_ttl_seconds 300.125",
+		"# TYPE goproxy_backend_info gauge",
+		`goproxy_backend_info{backend="http://localhost:8081"} 1`,
+	} {
+		if !strings.Contains(body, "\n"+line+"\n") {
+			t.Errorf("missing Prometheus line %q", line)
+		}
+	}
 
 	// JSON metrics endpoint
 	rrJSON := httptest.NewRecorder()
@@ -62,8 +74,22 @@ func TestSnapshotAndHandlers(t *testing.T) {
 	if err := json.Unmarshal(rrJSON.Body.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid JSON metrics: %v", err)
 	}
-	if parsed.CacheSize != 7 || parsed.BackendURL != "http://localhost:8081" {
+	if parsed.CacheSize != 7 || parsed.BackendURL != "http://localhost:8081" ||
+		parsed.RateLimitPerMin != 100 || parsed.CacheTTLSeconds != 300.125 {
 		t.Fatalf("unexpected JSON snapshot: %+v", parsed)
+	}
+}
+
+func TestMetricsEscapesBackendLabel(t *testing.T) {
+	c := New()
+	c.SetConfig("http://localhost:8081/a\"b\\c\nd", 100, time.Minute)
+
+	rr := httptest.NewRecorder()
+	c.HandleMetrics(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	const want = `goproxy_backend_info{backend="http://localhost:8081/a\"b\\c\nd"} 1`
+	if !strings.Contains(rr.Body.String(), "\n"+want+"\n") {
+		t.Errorf("missing escaped Prometheus line %q", want)
 	}
 }
 

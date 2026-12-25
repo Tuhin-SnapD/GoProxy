@@ -42,6 +42,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
   - `goproxy_blocked_requests`, `goproxy_error_requests`, `goproxy_cache_entries`, `goproxy_cache_hit_rate`
   - `goproxy_average_response_time`, `goproxy_response_time_p50_ms`, `goproxy_response_time_p95_ms`, `goproxy_response_time_p99_ms`
   - `goproxy_response_time_samples`, `goproxy_uptime_seconds` (`gauge`)
+  - `goproxy_rate_limit_per_min`, `goproxy_cache_ttl_seconds`, `goproxy_backend_info` (gauges, with the backend URL on the `backend` label)
 - **JSON metrics** at `/metrics.json` and **recent request ring buffer** (last 200 requests) at `/requests.json`.
 - **Health & readiness probes:** `/health` (returns `OK` or JSON with `Accept: application/json`) and `/ready` (TCP reachability probe to backend).
 - **Embedded Dashboard (`/`):** Dark/light theme toggle, balanced KPI cards, live health indicator, per-request latency area chart with hover tooltips, traffic breakdown bars, searchable/filterable request table (`All`, `HIT`, `MISS`, `Bypass`, `429`, `5xx`), expandable row details (including `Request ID`), and full HTML escaping to prevent XSS.
