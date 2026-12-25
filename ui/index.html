@@ -32,6 +32,7 @@
         --btn-primary-hover: #2563eb;
         --btn-primary-text: #ffffff;
         --grid-line: rgba(148, 163, 184, 0.12);
+        --code-bg: #0e131c;
         --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
         color-scheme: dark;
       }
@@ -62,6 +63,7 @@
         --btn-primary-hover: #1d4ed8;
         --btn-primary-text: #ffffff;
         --grid-line: rgba(15, 23, 42, 0.08);
+        --code-bg: #f1f5f9;
         --shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
         color-scheme: light;
       }
@@ -111,6 +113,8 @@
         display: flex;
         align-items: center;
         gap: 12px;
+        text-decoration: none;
+        color: inherit;
       }
 
       .logo {
@@ -175,31 +179,40 @@
         flex-wrap: wrap;
       }
 
-      .nav-group {
+      .nav-tabs {
         display: inline-flex;
         align-items: center;
         background: var(--surface);
         border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 2px;
+        border-radius: 9px;
+        padding: 3px;
+        gap: 2px;
       }
 
-      .nav-link {
+      .nav-tab {
         color: var(--text-muted);
-        text-decoration: none;
+        background: transparent;
+        border: none;
         font-size: 12px;
-        font-weight: 500;
-        padding: 5px 9px;
+        font-weight: 600;
+        padding: 5px 11px;
         border-radius: 6px;
+        cursor: pointer;
         transition: background 0.15s, color 0.15s;
       }
 
-      .nav-link:hover {
+      .nav-tab:hover {
         background: var(--surface-hover);
         color: var(--text);
       }
 
-      button {
+      .nav-tab.active {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      button,
+      .btn-link {
         font: inherit;
         font-size: 12px;
         font-weight: 600;
@@ -209,17 +222,20 @@
         border-radius: 8px;
         padding: 6px 12px;
         cursor: pointer;
+        text-decoration: none;
         display: inline-flex;
         align-items: center;
         gap: 6px;
         transition: background 0.15s, border-color 0.15s, transform 0.05s;
       }
 
-      button:hover {
+      button:hover,
+      .btn-link:hover {
         background: var(--btn-hover);
       }
 
-      button:active {
+      button:active,
+      .btn-link:active {
         transform: translateY(1px);
       }
 
@@ -244,7 +260,26 @@
         background: var(--green-soft);
       }
 
-      /* KPI Grid: balanced 3x2 on desktop, 2x3 on tablet, 1x6 on mobile */
+      button.ghost-link {
+        background: transparent;
+        border-color: transparent;
+        color: var(--accent);
+        padding: 4px 8px;
+      }
+
+      button.ghost-link:hover {
+        background: var(--accent-soft);
+      }
+
+      .view {
+        display: none;
+      }
+
+      .view.active {
+        display: block;
+      }
+
+      /* Grids */
       .kpi-grid {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -252,9 +287,22 @@
         margin-bottom: 16px;
       }
 
+      .health-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        margin-bottom: 16px;
+      }
+
       @media (max-width: 960px) {
         .kpi-grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 720px) {
+        .health-grid {
+          grid-template-columns: 1fr;
         }
       }
 
@@ -486,7 +534,7 @@
         font: inherit;
         font-size: 12px;
         padding: 6px 10px;
-        width: 230px;
+        width: 240px;
         outline: none;
         transition: border-color 0.15s;
       }
@@ -542,6 +590,10 @@
         border-radius: 10px;
       }
 
+      .table-wrap.tall {
+        max-height: 640px;
+      }
+
       table {
         width: 100%;
         border-collapse: collapse;
@@ -588,6 +640,11 @@
         max-width: 280px;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+
+      td.wrap-cell {
+        white-space: normal;
+        color: var(--text-muted);
       }
 
       .badge {
@@ -654,11 +711,94 @@
         word-break: break-all;
       }
 
+      .code-block {
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        font-size: 12px;
+        line-height: 1.55;
+        overflow: auto;
+        max-height: 520px;
+        margin: 0;
+        color: var(--text);
+        white-space: pre;
+      }
+
+      .endpoint-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 11px 0;
+        border-bottom: 1px solid var(--border-subtle);
+        flex-wrap: wrap;
+      }
+
+      .endpoint-row:last-child {
+        border-bottom: none;
+      }
+
+      .endpoint-info {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .probe-status {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+
+      .kv-list {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 8px 16px;
+        font-size: 12.5px;
+      }
+
+      .kv-key {
+        color: var(--text-muted);
+      }
+
+      .kv-val {
+        text-align: right;
+        word-break: break-all;
+      }
+
       .empty-state {
         text-align: center;
         padding: 36px 16px;
         color: var(--text-dim);
         font-size: 13px;
+      }
+
+      .toast {
+        position: fixed;
+        bottom: 20px;
+        right: 20px;
+        background: var(--surface-elevated);
+        border: 1px solid var(--border);
+        color: var(--text);
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+        opacity: 0;
+        transform: translateY(8px);
+        pointer-events: none;
+        transition: opacity 0.2s, transform 0.2s;
+        z-index: 50;
+      }
+
+      .toast.show {
+        opacity: 1;
+        transform: translateY(0);
       }
 
       footer {
@@ -676,7 +816,7 @@
   <body>
     <div class="container">
       <header>
-        <div class="brand">
+        <a class="brand" href="#overview" data-nav="overview">
           <div class="logo" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
@@ -689,20 +829,20 @@
               <span id="backend-label" class="mono">backend: —</span>
             </div>
           </div>
-        </div>
+        </a>
 
         <div class="header-actions">
-          <nav class="nav-group" aria-label="Endpoints">
-            <a class="nav-link" href="/metrics" target="_blank" rel="noopener">Metrics</a>
-            <a class="nav-link" href="/metrics.json" target="_blank" rel="noopener">JSON</a>
-            <a class="nav-link" href="/requests.json" target="_blank" rel="noopener">Logs</a>
-            <a class="nav-link" href="/ready" target="_blank" rel="noopener">Ready</a>
+          <nav class="nav-tabs" aria-label="Dashboard views">
+            <button class="nav-tab active" data-view="overview">Overview</button>
+            <button class="nav-tab" data-view="logs">Logs</button>
+            <button class="nav-tab" data-view="metrics">Metrics</button>
+            <button class="nav-tab" data-view="health">Health</button>
           </nav>
           <button id="toggle-auto" class="active-toggle" title="Toggle 2s live polling">
             <span class="status-dot"></span><span id="auto-label">Live 2s</span>
           </button>
           <button id="toggle-theme" class="icon-btn" title="Switch light/dark theme" aria-label="Switch theme">
-            <svg id="theme-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="5" />
               <line x1="12" y1="1" x2="12" y2="3" />
               <line x1="12" y1="21" x2="12" y2="23" />
@@ -724,193 +864,373 @@
         </div>
       </header>
 
-      <!-- Balanced 3x2 KPI Grid -->
-      <section class="kpi-grid" aria-label="Key metrics">
-        <div class="card">
-          <div class="kpi-header">
-            <span class="kpi-label">Total Requests</span>
-            <span class="kpi-icon" style="background: var(--accent-soft); color: var(--accent);">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /></svg>
-            </span>
-          </div>
-          <div id="total_requests" class="kpi-value mono">—</div>
-          <div class="kpi-sub">
-            <span id="total_sub">Bypassed: —</span>
-            <span id="errors_sub">5xx: —</span>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="kpi-header">
-            <span class="kpi-label">Cache Hit Rate</span>
-            <span class="kpi-icon" style="background: var(--green-soft); color: var(--green);">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></svg>
-            </span>
-          </div>
-          <div id="cache_hit_rate" class="kpi-value mono">—%</div>
-          <div class="progress-track"><div id="hit_rate_bar" class="progress-fill" style="width: 0%"></div></div>
-        </div>
-
-        <div class="card">
-          <div class="kpi-header">
-            <span class="kpi-label">Cache Hits / Misses</span>
-            <span class="kpi-icon" style="background: var(--purple-soft); color: var(--purple);">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" /><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" /></svg>
-            </span>
-          </div>
-          <div class="split-nums">
-            <div class="split-item">
-              <span id="cache_hits" class="kpi-value mono" style="color: var(--green);">—</span>
-              <span class="split-tag">hit</span>
+      <!-- VIEW 1: OVERVIEW -->
+      <main id="view-overview" class="view active">
+        <section class="kpi-grid" aria-label="Key metrics">
+          <div class="card">
+            <div class="kpi-header">
+              <span class="kpi-label">Total Requests</span>
+              <span class="kpi-icon" style="background: var(--accent-soft); color: var(--accent);">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /></svg>
+              </span>
             </div>
-            <div class="split-item">
-              <span id="cache_misses" class="kpi-value mono" style="color: var(--accent);">—</span>
-              <span class="split-tag">miss</span>
+            <div id="total_requests" class="kpi-value mono">—</div>
+            <div class="kpi-sub">
+              <span id="total_sub">Bypassed: —</span>
+              <span id="errors_sub">5xx: —</span>
             </div>
           </div>
-          <div class="kpi-sub">
-            <span id="cache_size_sub">Cached entries: —</span>
-            <span id="cache_ttl_sub">TTL: —</span>
-          </div>
-        </div>
 
-        <div class="card">
-          <div class="kpi-header">
-            <span class="kpi-label">Blocked (Rate Limit)</span>
-            <span class="kpi-icon" style="background: var(--amber-soft); color: var(--amber);">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
-            </span>
+          <div class="card">
+            <div class="kpi-header">
+              <span class="kpi-label">Cache Hit Rate</span>
+              <span class="kpi-icon" style="background: var(--green-soft); color: var(--green);">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></svg>
+              </span>
+            </div>
+            <div id="cache_hit_rate" class="kpi-value mono">—%</div>
+            <div class="progress-track"><div id="hit_rate_bar" class="progress-fill" style="width: 0%"></div></div>
           </div>
-          <div id="blocked_requests" class="kpi-value mono">—</div>
-          <div class="kpi-sub">
-            <span>HTTP 429 responses</span>
-            <span id="rate_limit_sub">Limit: —/min</span>
-          </div>
-        </div>
 
-        <div class="card">
-          <div class="kpi-header">
-            <span class="kpi-label">Response Latency</span>
-            <span class="kpi-icon" style="background: var(--accent-soft); color: var(--accent);">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
-            </span>
+          <div class="card">
+            <div class="kpi-header">
+              <span class="kpi-label">Cache Hits / Misses</span>
+              <span class="kpi-icon" style="background: var(--purple-soft); color: var(--purple);">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" /><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" /></svg>
+              </span>
+            </div>
+            <div class="split-nums">
+              <div class="split-item">
+                <span id="cache_hits" class="kpi-value mono" style="color: var(--green);">—</span>
+                <span class="split-tag">hit</span>
+              </div>
+              <div class="split-item">
+                <span id="cache_misses" class="kpi-value mono" style="color: var(--accent);">—</span>
+                <span class="split-tag">miss</span>
+              </div>
+            </div>
+            <div class="kpi-sub">
+              <span id="cache_size_sub">Cached entries: —</span>
+              <span id="cache_ttl_sub">TTL: —</span>
+            </div>
           </div>
-          <div id="average_response_time_ms" class="kpi-value mono">— ms</div>
-          <div class="kpi-sub mono">
-            <span id="p50_sub">p50: —</span>
-            <span id="p95_sub">p95: —</span>
-            <span id="p99_sub">p99: —</span>
-          </div>
-        </div>
 
-        <div class="card">
-          <div class="kpi-header">
-            <span class="kpi-label">Uptime</span>
-            <span class="kpi-icon" style="background: var(--green-soft); color: var(--green);">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0" /><line x1="12" y1="2" x2="12" y2="12" /></svg>
-            </span>
+          <div class="card">
+            <div class="kpi-header">
+              <span class="kpi-label">Blocked (Rate Limit)</span>
+              <span class="kpi-icon" style="background: var(--amber-soft); color: var(--amber);">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
+              </span>
+            </div>
+            <div id="blocked_requests" class="kpi-value mono">—</div>
+            <div class="kpi-sub">
+              <span>HTTP 429 responses</span>
+              <span id="rate_limit_sub">Limit: —/min</span>
+            </div>
           </div>
-          <div id="uptime_formatted" class="kpi-value mono">—</div>
-          <div class="kpi-sub">
-            <span id="samples_sub">Samples: —</span>
-            <span id="last_updated">Updated: —</span>
+
+          <div class="card">
+            <div class="kpi-header">
+              <span class="kpi-label">Response Latency</span>
+              <span class="kpi-icon" style="background: var(--accent-soft); color: var(--accent);">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
+              </span>
+            </div>
+            <div id="average_response_time_ms" class="kpi-value mono">— ms</div>
+            <div class="kpi-sub mono">
+              <span id="p50_sub">p50: —</span>
+              <span id="p95_sub">p95: —</span>
+              <span id="p99_sub">p99: —</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="kpi-header">
+              <span class="kpi-label">Uptime</span>
+              <span class="kpi-icon" style="background: var(--green-soft); color: var(--green);">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0" /><line x1="12" y1="2" x2="12" y2="12" /></svg>
+              </span>
+            </div>
+            <div id="uptime_formatted" class="kpi-value mono">—</div>
+            <div class="kpi-sub">
+              <span id="samples_sub">Samples: —</span>
+              <span id="last_updated">Updated: —</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="charts-grid">
+          <div class="card">
+            <div class="card-title-row">
+              <div>
+                <h2 class="card-title">Recent Request Latency</h2>
+                <span class="card-caption">Per-request duration (ms) for the last 60 proxied requests</span>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-dot" style="background: var(--green);"></span>HIT</span>
+                <span class="legend-item"><span class="legend-dot" style="background: var(--accent);"></span>MISS</span>
+                <span class="legend-item"><span class="legend-dot" style="background: var(--amber);"></span>429</span>
+                <span class="legend-item"><span class="legend-dot" style="background: var(--red);"></span>5xx</span>
+              </div>
+            </div>
+            <div class="chart-wrap">
+              <svg id="latency-chart" aria-label="Latency trend chart"></svg>
+              <div id="chart-tooltip" class="chart-tooltip mono"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <div>
+                <h2 class="card-title">Traffic Breakdown</h2>
+                <span class="card-caption">Distribution across all handled requests</span>
+              </div>
+            </div>
+            <div class="breakdown-list">
+              <div>
+                <div class="breakdown-item-head"><span>Cache HIT</span><span class="mono" id="bd-hit-txt">0 (0%)</span></div>
+                <div class="breakdown-bar"><span id="bd-hit-bar" style="width: 0%; background: var(--green);"></span></div>
+              </div>
+              <div>
+                <div class="breakdown-item-head"><span>Cache MISS</span><span class="mono" id="bd-miss-txt">0 (0%)</span></div>
+                <div class="breakdown-bar"><span id="bd-miss-bar" style="width: 0%; background: var(--accent);"></span></div>
+              </div>
+              <div>
+                <div class="breakdown-item-head"><span>Cache BYPASS</span><span class="mono" id="bd-bypass-txt">0 (0%)</span></div>
+                <div class="breakdown-bar"><span id="bd-bypass-bar" style="width: 0%; background: var(--purple);"></span></div>
+              </div>
+              <div>
+                <div class="breakdown-item-head"><span>Rate Limited (429)</span><span class="mono" id="bd-blocked-txt">0 (0%)</span></div>
+                <div class="breakdown-bar"><span id="bd-blocked-bar" style="width: 0%; background: var(--amber);"></span></div>
+              </div>
+              <div>
+                <div class="breakdown-item-head"><span>Upstream Errors (5xx)</span><span class="mono" id="bd-err-txt">0 (0%)</span></div>
+                <div class="breakdown-bar"><span id="bd-err-bar" style="width: 0%; background: var(--red);"></span></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="table-toolbar">
+            <div class="controls-row">
+              <h2 class="card-title">Recent Requests</h2>
+              <span class="count-pill mono" id="overview_req_count">0</span>
+              <span class="card-caption">Latest 10 · Click any row for details</span>
+            </div>
+            <button class="ghost-link" data-nav="logs">Open Request Logs &rarr;</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Method</th>
+                  <th>Path</th>
+                  <th>Status</th>
+                  <th>Cache</th>
+                  <th>Latency</th>
+                  <th>Size</th>
+                  <th>Client IP</th>
+                  <th>TTL Left</th>
+                </tr>
+              </thead>
+              <tbody id="overview_tbody">
+                <tr><td colspan="9" class="empty-state">Loading requests…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+
+      <!-- VIEW 2: REQUEST LOGS EXPLORER -->
+      <section id="view-logs" class="view">
+        <div class="card">
+          <div class="table-toolbar">
+            <div class="controls-row">
+              <h2 class="card-title">Request Logs Explorer</h2>
+              <span class="count-pill mono" id="req_count">0</span>
+              <span class="card-caption">Ring buffer of last 200 requests</span>
+            </div>
+            <div class="controls-row">
+              <button id="export-logs-btn">Download JSON</button>
+              <a class="btn-link" href="/requests.json" target="_blank" rel="noopener">Raw JSON</a>
+            </div>
+          </div>
+
+          <div class="table-toolbar">
+            <div class="controls-row">
+              <input id="search-input" class="search-input" type="search" placeholder="Filter by path, IP, method, or ID…" aria-label="Filter requests" />
+              <div class="chip-group" role="tablist" aria-label="Filter by status">
+                <button class="chip active" data-filter="ALL">All</button>
+                <button class="chip" data-filter="HIT">HIT</button>
+                <button class="chip" data-filter="MISS">MISS</button>
+                <button class="chip" data-filter="BYPASS">Bypass</button>
+                <button class="chip" data-filter="BLOCKED">429</button>
+                <button class="chip" data-filter="ERROR">5xx</button>
+              </div>
+            </div>
+            <div class="controls-row">
+              <button id="sort-toggle" title="Toggle sort order">Newest first</button>
+            </div>
+          </div>
+
+          <div class="table-wrap tall">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Method</th>
+                  <th>Path</th>
+                  <th>Status</th>
+                  <th>Cache</th>
+                  <th>Latency</th>
+                  <th>Size</th>
+                  <th>Client IP</th>
+                  <th>TTL Left</th>
+                </tr>
+              </thead>
+              <tbody id="req_tbody">
+                <tr><td colspan="9" class="empty-state">Loading requests…</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
 
-      <!-- Charts Row -->
-      <section class="charts-grid">
+      <!-- VIEW 3: METRICS EXPLORER -->
+      <section id="view-metrics" class="view">
         <div class="card">
-          <div class="card-title-row">
-            <div>
-              <h2 class="card-title">Recent Request Latency</h2>
-              <span class="card-caption">Per-request duration (ms) for the last 60 proxied requests</span>
+          <div class="table-toolbar">
+            <div class="controls-row">
+              <h2 class="card-title">Metrics Explorer</h2>
+              <span class="count-pill mono" id="prom_count">0</span>
+              <span class="card-caption">Live view of Prometheus &amp; JSON metrics</span>
             </div>
-            <div class="chart-legend">
-              <span class="legend-item"><span class="legend-dot" style="background: var(--green);"></span>HIT</span>
-              <span class="legend-item"><span class="legend-dot" style="background: var(--accent);"></span>MISS</span>
-              <span class="legend-item"><span class="legend-dot" style="background: var(--amber);"></span>429</span>
-              <span class="legend-item"><span class="legend-dot" style="background: var(--red);"></span>5xx</span>
+            <div class="controls-row">
+              <div class="chip-group" role="tablist" aria-label="Metrics format">
+                <button class="chip active" data-metrics-mode="table">Table</button>
+                <button class="chip" data-metrics-mode="prom">Prometheus</button>
+                <button class="chip" data-metrics-mode="json">JSON</button>
+              </div>
+              <button id="copy-metrics-btn">Copy</button>
+              <a class="btn-link" href="/metrics" target="_blank" rel="noopener">Raw /metrics</a>
+              <a class="btn-link" href="/metrics.json" target="_blank" rel="noopener">Raw JSON</a>
             </div>
           </div>
-          <div class="chart-wrap">
-            <svg id="latency-chart" aria-label="Latency trend chart"></svg>
-            <div id="chart-tooltip" class="chart-tooltip mono"></div>
-          </div>
-        </div>
 
-        <div class="card">
-          <div class="card-title-row">
-            <div>
-              <h2 class="card-title">Traffic Breakdown</h2>
-              <span class="card-caption">Distribution across all handled requests</span>
+          <div id="metrics-table-pane">
+            <div style="margin-bottom: 12px;">
+              <input id="metrics-search" class="search-input" type="search" placeholder="Filter metric name or description…" aria-label="Filter metrics" />
+            </div>
+            <div class="table-wrap tall">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Metric Name</th>
+                    <th>Type</th>
+                    <th>Value</th>
+                    <th>Description</th>
+                  </tr>
+                </thead>
+                <tbody id="metrics_tbody">
+                  <tr><td colspan="4" class="empty-state">Loading metrics…</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
-          <div class="breakdown-list" id="breakdown-list">
-            <div>
-              <div class="breakdown-item-head"><span>Cache HIT</span><span class="mono" id="bd-hit-txt">0 (0%)</span></div>
-              <div class="breakdown-bar"><span id="bd-hit-bar" style="width: 0%; background: var(--green);"></span></div>
-            </div>
-            <div>
-              <div class="breakdown-item-head"><span>Cache MISS</span><span class="mono" id="bd-miss-txt">0 (0%)</span></div>
-              <div class="breakdown-bar"><span id="bd-miss-bar" style="width: 0%; background: var(--accent);"></span></div>
-            </div>
-            <div>
-              <div class="breakdown-item-head"><span>Cache BYPASS</span><span class="mono" id="bd-bypass-txt">0 (0%)</span></div>
-              <div class="breakdown-bar"><span id="bd-bypass-bar" style="width: 0%; background: var(--purple);"></span></div>
-            </div>
-            <div>
-              <div class="breakdown-item-head"><span>Rate Limited (429)</span><span class="mono" id="bd-blocked-txt">0 (0%)</span></div>
-              <div class="breakdown-bar"><span id="bd-blocked-bar" style="width: 0%; background: var(--amber);"></span></div>
-            </div>
-            <div>
-              <div class="breakdown-item-head"><span>Upstream Errors (5xx)</span><span class="mono" id="bd-err-txt">0 (0%)</span></div>
-              <div class="breakdown-bar"><span id="bd-err-bar" style="width: 0%; background: var(--red);"></span></div>
-            </div>
+
+          <div id="metrics-prom-pane" style="display: none;">
+            <pre id="metrics-prom-pre" class="code-block mono">Loading…</pre>
+          </div>
+
+          <div id="metrics-json-pane" style="display: none;">
+            <pre id="metrics-json-pre" class="code-block mono">Loading…</pre>
           </div>
         </div>
       </section>
 
-      <!-- Recent Requests Table -->
-      <section class="card">
-        <div class="table-toolbar">
-          <div class="controls-row">
-            <h2 class="card-title">Recent Requests</h2>
-            <span class="count-pill mono" id="req_count">0</span>
-            <span class="card-caption">Click any row for details</span>
+      <!-- VIEW 4: HEALTH & READINESS -->
+      <section id="view-health" class="view">
+        <div class="health-grid">
+          <div class="card">
+            <div class="probe-status">
+              <div>
+                <h2 class="card-title">Liveness Probe</h2>
+                <span class="card-caption mono">GET /health</span>
+              </div>
+              <span id="live-probe-badge" class="status-pill"><span class="status-dot"></span><span id="live-probe-text">Checking…</span></span>
+            </div>
+            <div class="kv-list mono">
+              <span class="kv-key">HTTP Status</span><span class="kv-val" id="live-status">—</span>
+              <span class="kv-key">Response Time</span><span class="kv-val" id="live-rtt">—</span>
+              <span class="kv-key">Response Body</span><span class="kv-val" id="live-body">—</span>
+            </div>
           </div>
-          <div class="controls-row">
-            <input id="search-input" class="search-input" type="search" placeholder="Filter by path, IP, or method…" aria-label="Filter requests" />
-            <div class="chip-group" role="tablist" aria-label="Filter by status">
-              <button class="chip active" data-filter="ALL">All</button>
-              <button class="chip" data-filter="HIT">HIT</button>
-              <button class="chip" data-filter="MISS">MISS</button>
-              <button class="chip" data-filter="BYPASS">Bypass</button>
-              <button class="chip" data-filter="BLOCKED">429</button>
-              <button class="chip" data-filter="ERROR">5xx</button>
+
+          <div class="card">
+            <div class="probe-status">
+              <div>
+                <h2 class="card-title">Readiness Probe</h2>
+                <span class="card-caption mono">GET /ready</span>
+              </div>
+              <span id="ready-probe-badge" class="status-pill"><span class="status-dot"></span><span id="ready-probe-text">Checking…</span></span>
+            </div>
+            <div class="kv-list mono">
+              <span class="kv-key">HTTP Status</span><span class="kv-val" id="ready-status">—</span>
+              <span class="kv-key">Response Time</span><span class="kv-val" id="ready-rtt">—</span>
+              <span class="kv-key">Upstream Backend</span><span class="kv-val" id="ready-backend">—</span>
             </div>
           </div>
         </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Method</th>
-                <th>Path</th>
-                <th>Status</th>
-                <th>Cache</th>
-                <th>Latency</th>
-                <th>Size</th>
-                <th>Client IP</th>
-                <th>TTL Left</th>
-              </tr>
-            </thead>
-            <tbody id="req_tbody">
-              <tr><td colspan="9" class="empty-state">Loading requests…</td></tr>
-            </tbody>
-          </table>
+        <div class="health-grid">
+          <div class="card">
+            <div class="card-title-row">
+              <div>
+                <h2 class="card-title">Runtime Configuration</h2>
+                <span class="card-caption">Reported by GoProxy server</span>
+              </div>
+            </div>
+            <div class="kv-list mono">
+              <span class="kv-key">Backend URL</span><span class="kv-val" id="cfg-backend">—</span>
+              <span class="kv-key">Rate Limit</span><span class="kv-val" id="cfg-ratelimit">—</span>
+              <span class="kv-key">Max Cache TTL</span><span class="kv-val" id="cfg-ttl">—</span>
+              <span class="kv-key">Active Cached Entries</span><span class="kv-val" id="cfg-cache-size">—</span>
+              <span class="kv-key">Uptime</span><span class="kv-val" id="cfg-uptime">—</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <div>
+                <h2 class="card-title">Raw Machine Endpoints</h2>
+                <span class="card-caption">For Prometheus, curl, CI, and Kubernetes probes</span>
+              </div>
+            </div>
+            <div id="raw-endpoints-list">
+              <div class="endpoint-row">
+                <div class="endpoint-info"><span class="badge badge-method mono">GET</span><span class="mono">/health</span></div>
+                <div class="controls-row"><button data-copy="/health">Copy URL</button><a class="btn-link" href="/health" target="_blank" rel="noopener">Open Raw</a></div>
+              </div>
+              <div class="endpoint-row">
+                <div class="endpoint-info"><span class="badge badge-method mono">GET</span><span class="mono">/ready</span></div>
+                <div class="controls-row"><button data-copy="/ready">Copy URL</button><a class="btn-link" href="/ready" target="_blank" rel="noopener">Open Raw</a></div>
+              </div>
+              <div class="endpoint-row">
+                <div class="endpoint-info"><span class="badge badge-method mono">GET</span><span class="mono">/metrics</span></div>
+                <div class="controls-row"><button data-copy="/metrics">Copy URL</button><a class="btn-link" href="/metrics" target="_blank" rel="noopener">Open Raw</a></div>
+              </div>
+              <div class="endpoint-row">
+                <div class="endpoint-info"><span class="badge badge-method mono">GET</span><span class="mono">/metrics.json</span></div>
+                <div class="controls-row"><button data-copy="/metrics.json">Copy URL</button><a class="btn-link" href="/metrics.json" target="_blank" rel="noopener">Open Raw</a></div>
+              </div>
+              <div class="endpoint-row">
+                <div class="endpoint-info"><span class="badge badge-method mono">GET</span><span class="mono">/requests.json</span></div>
+                <div class="controls-row"><button data-copy="/requests.json">Copy URL</button><a class="btn-link" href="/requests.json" target="_blank" rel="noopener">Open Raw</a></div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -920,20 +1240,28 @@
       </footer>
     </div>
 
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
     <script>
       (function () {
         'use strict';
 
         const state = {
+          view: 'overview',
           requests: [],
+          metricsJSON: null,
+          metricsPromRaw: '',
+          parsedProm: [],
+          metricsMode: 'table',
+          metricsSearch: '',
           filter: 'ALL',
           search: '',
+          sortMode: 'newest',
           autoRefresh: true,
           expandedKey: null,
           timer: null,
         };
 
-        // XSS-safe HTML escaping for every untrusted string
         function esc(value) {
           return String(value ?? '')
             .replace(/&/g, '&amp;')
@@ -941,6 +1269,23 @@
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#39;');
+        }
+
+        function showToast(msg) {
+          const el = document.getElementById('toast');
+          el.textContent = msg;
+          el.classList.add('show');
+          clearTimeout(showToast._t);
+          showToast._t = setTimeout(() => el.classList.remove('show'), 1800);
+        }
+
+        async function copyText(text, label) {
+          try {
+            await navigator.clipboard.writeText(text);
+            showToast(label || 'Copied to clipboard');
+          } catch {
+            showToast('Copy failed');
+          }
         }
 
         function formatUptime(sec) {
@@ -984,19 +1329,12 @@
         }
 
         function cacheBadgeHtml(status) {
-          const map = {
-            HIT: 'badge-hit',
-            MISS: 'badge-miss',
-            BYPASS: 'badge-bypass',
-            BLOCKED: 'badge-blocked',
-          };
-          const cls = map[status] || 'badge-miss';
-          return `<span class="badge ${cls}">${esc(status)}</span>`;
+          const map = { HIT: 'badge-hit', MISS: 'badge-miss', BYPASS: 'badge-bypass', BLOCKED: 'badge-blocked' };
+          return `<span class="badge ${map[status] || 'badge-miss'}">${esc(status)}</span>`;
         }
 
         function statusColor(code) {
           if (code >= 500) return 'var(--red)';
-          if (code === 429) return 'var(--amber)';
           if (code >= 400) return 'var(--amber)';
           return 'var(--green)';
         }
@@ -1017,6 +1355,24 @@
           txt.textContent = ok ? 'Healthy' : 'Offline';
         }
 
+        function switchView(view) {
+          const valid = ['overview', 'logs', 'metrics', 'health'];
+          if (!valid.includes(view)) view = 'overview';
+          state.view = view;
+          document.querySelectorAll('.nav-tab').forEach((btn) => {
+            btn.classList.toggle('active', btn.getAttribute('data-view') === view);
+          });
+          document.querySelectorAll('.view').forEach((el) => {
+            el.classList.toggle('active', el.id === `view-${view}`);
+          });
+          if (window.location.hash !== `#${view}`) {
+            history.replaceState(null, '', `#${view}`);
+          }
+          if (view === 'overview') drawLatencyChart();
+          if (view === 'metrics') fetchPrometheusMetrics();
+          if (view === 'health') fetchProbes();
+        }
+
         function updateBreakdown(idPrefix, count, total) {
           const pct = total > 0 ? Math.min(100, (count / total) * 100) : 0;
           document.getElementById(`${idPrefix}-txt`).textContent = `${count} (${pct.toFixed(1)}%)`;
@@ -1028,6 +1384,7 @@
             const res = await fetch('/metrics.json', { cache: 'no-store' });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const d = await res.json();
+            state.metricsJSON = d;
             setHealth(true);
 
             const total = d.total_requests ?? 0;
@@ -1066,9 +1423,127 @@
             updateBreakdown('bd-bypass', bypasses, total);
             updateBreakdown('bd-blocked', blocked, total);
             updateBreakdown('bd-err', errors, total);
+
+            // Runtime config in Health view
+            document.getElementById('cfg-backend').textContent = d.backend_url || '—';
+            document.getElementById('cfg-ratelimit').textContent = d.rate_limit_per_min ? `${d.rate_limit_per_min} req/min` : '—';
+            document.getElementById('cfg-ttl').textContent = d.cache_ttl_seconds ? formatUptime(d.cache_ttl_seconds) : '—';
+            document.getElementById('cfg-cache-size').textContent = (d.cache_size ?? 0).toLocaleString();
+            document.getElementById('cfg-uptime').textContent = formatUptime(d.uptime_seconds ?? 0);
+
+            document.getElementById('metrics-json-pre').textContent = JSON.stringify(d, null, 2);
           } catch (err) {
             setHealth(false);
             console.error('Metrics fetch failed:', err);
+          }
+        }
+
+        function parsePrometheus(text) {
+          const help = {};
+          const type = {};
+          const rows = [];
+          text.split('\n').forEach((raw) => {
+            const line = raw.trim();
+            if (!line) return;
+            if (line.startsWith('# HELP ')) {
+              const rest = line.slice(7);
+              const sp = rest.indexOf(' ');
+              if (sp > 0) help[rest.slice(0, sp)] = rest.slice(sp + 1);
+            } else if (line.startsWith('# TYPE ')) {
+              const parts = line.slice(7).split(/\s+/);
+              if (parts.length >= 2) type[parts[0]] = parts[1];
+            } else if (!line.startsWith('#')) {
+              const sp = line.lastIndexOf(' ');
+              if (sp > 0) {
+                const name = line.slice(0, sp).trim();
+                const value = line.slice(sp + 1).trim();
+                rows.push({ name, value, type: type[name] || 'untyped', help: help[name] || '' });
+              }
+            }
+          });
+          return rows;
+        }
+
+        function renderPrometheusTable() {
+          const q = state.metricsSearch.trim().toLowerCase();
+          const list = state.parsedProm.filter((m) => {
+            if (!q) return true;
+            return m.name.toLowerCase().includes(q) || m.help.toLowerCase().includes(q) || m.type.toLowerCase().includes(q);
+          });
+          document.getElementById('prom_count').textContent = list.length;
+          const tbody = document.getElementById('metrics_tbody');
+          if (list.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="4" class="empty-state">No metrics match your filter.</td></tr>`;
+            return;
+          }
+          tbody.innerHTML = list
+            .map((m) => {
+              const badgeCls = m.type === 'counter' ? 'badge-miss' : 'badge-hit';
+              return `
+                <tr>
+                  <td class="mono" style="font-weight: 600;">${esc(m.name)}</td>
+                  <td><span class="badge ${badgeCls} mono">${esc(m.type)}</span></td>
+                  <td class="mono" style="font-weight: 700;">${esc(m.value)}</td>
+                  <td class="wrap-cell">${esc(m.help || '—')}</td>
+                </tr>
+              `;
+            })
+            .join('');
+        }
+
+        async function fetchPrometheusMetrics() {
+          try {
+            const res = await fetch('/metrics', { cache: 'no-store' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const text = await res.text();
+            state.metricsPromRaw = text;
+            state.parsedProm = parsePrometheus(text);
+            document.getElementById('metrics-prom-pre').textContent = text;
+            renderPrometheusTable();
+          } catch (err) {
+            console.error('Prometheus fetch failed:', err);
+          }
+        }
+
+        async function fetchProbes() {
+          // Liveness
+          const t0 = performance.now();
+          try {
+            const res = await fetch('/health', { cache: 'no-store', headers: { Accept: 'text/plain' } });
+            const rtt = performance.now() - t0;
+            const body = (await res.text()).trim();
+            const ok = res.ok;
+            document.getElementById('live-probe-badge').classList.toggle('offline', !ok);
+            document.getElementById('live-probe-text').textContent = ok ? 'Passing' : 'Failing';
+            document.getElementById('live-status').textContent = `${res.status} ${res.statusText || ''}`.trim();
+            document.getElementById('live-rtt').textContent = formatMs(rtt);
+            document.getElementById('live-body').textContent = body || '—';
+          } catch {
+            document.getElementById('live-probe-badge').classList.add('offline');
+            document.getElementById('live-probe-text').textContent = 'Unreachable';
+            document.getElementById('live-status').textContent = 'Error';
+            document.getElementById('live-rtt').textContent = '—';
+            document.getElementById('live-body').textContent = '—';
+          }
+
+          // Readiness
+          const t1 = performance.now();
+          try {
+            const res = await fetch('/ready', { cache: 'no-store' });
+            const rtt = performance.now() - t1;
+            const data = await res.json().catch(() => ({}));
+            const ok = res.ok;
+            document.getElementById('ready-probe-badge').classList.toggle('offline', !ok);
+            document.getElementById('ready-probe-text').textContent = ok ? 'Ready' : 'Unavailable';
+            document.getElementById('ready-status').textContent = `${res.status} ${data.status || ''}`.trim();
+            document.getElementById('ready-rtt').textContent = formatMs(rtt);
+            document.getElementById('ready-backend').textContent = data.backend || '—';
+          } catch {
+            document.getElementById('ready-probe-badge').classList.add('offline');
+            document.getElementById('ready-probe-text').textContent = 'Unreachable';
+            document.getElementById('ready-status').textContent = 'Error';
+            document.getElementById('ready-rtt').textContent = '—';
+            document.getElementById('ready-backend').textContent = '—';
           }
         }
 
@@ -1076,6 +1551,7 @@
           const svg = document.getElementById('latency-chart');
           const tooltip = document.getElementById('chart-tooltip');
           const rect = svg.parentElement.getBoundingClientRect();
+          if (rect.width === 0) return;
           const W = Math.max(320, Math.floor(rect.width));
           const H = Math.max(150, Math.floor(rect.height));
           const pad = { top: 14, right: 14, bottom: 24, left: 48 };
@@ -1092,13 +1568,11 @@
 
           const values = series.map((r) => Math.max(0, Number(r.duration_ms || 0)));
           const rawMax = Math.max(...values, 1);
-          // Nice ceiling for y-axis
           const yMax = rawMax <= 1 ? 1 : rawMax <= 10 ? Math.ceil(rawMax) : rawMax <= 100 ? Math.ceil(rawMax / 10) * 10 : Math.ceil(rawMax / 100) * 100;
 
           const xAt = (i) => (series.length === 1 ? pad.left + plotW / 2 : pad.left + (i / (series.length - 1)) * plotW);
           const yAt = (v) => pad.top + plotH - (Math.min(v, yMax) / yMax) * plotH;
 
-          // Grid lines & labels
           const gridLines = [];
           const ticks = 4;
           for (let i = 0; i <= ticks; i++) {
@@ -1113,7 +1587,6 @@
 
           const pts = series.map((r, i) => `${xAt(i).toFixed(1)},${yAt(values[i]).toFixed(1)}`).join(' ');
           const areaPts = `${xAt(0).toFixed(1)},${(pad.top + plotH).toFixed(1)} ${pts} ${xAt(series.length - 1).toFixed(1)},${(pad.top + plotH).toFixed(1)}`;
-
           const firstTime = new Date(series[0].timestamp).toLocaleTimeString();
           const lastTime = new Date(series[series.length - 1].timestamp).toLocaleTimeString();
 
@@ -1142,17 +1615,13 @@
 
           svg.querySelectorAll('.pt').forEach((circle) => {
             circle.addEventListener('mouseenter', (e) => {
-              const idx = Number(circle.getAttribute('data-idx'));
-              const r = series[idx];
+              const r = series[Number(circle.getAttribute('data-idx'))];
               if (!r) return;
-              const cs = getCacheStatus(r);
-              tooltip.innerHTML = `<strong>${esc(r.method)} ${esc(r.path)}</strong><br/>Status: ${esc(r.status)} &middot; ${esc(cs)} &middot; ${esc(formatMs(r.duration_ms))}`;
+              tooltip.innerHTML = `<strong>${esc(r.method)} ${esc(r.path)}</strong><br/>Status: ${esc(r.status)} &middot; ${esc(getCacheStatus(r))} &middot; ${esc(formatMs(r.duration_ms))}`;
               tooltip.style.opacity = '1';
               const box = svg.parentElement.getBoundingClientRect();
-              const cx = e.clientX - box.left;
-              const cy = e.clientY - box.top;
-              tooltip.style.left = `${Math.min(box.width - 210, Math.max(8, cx + 10))}px`;
-              tooltip.style.top = `${Math.max(4, cy - 44)}px`;
+              tooltip.style.left = `${Math.min(box.width - 210, Math.max(8, e.clientX - box.left + 10))}px`;
+              tooltip.style.top = `${Math.max(4, e.clientY - box.top - 44)}px`;
             });
             circle.addEventListener('mouseleave', () => {
               tooltip.style.opacity = '0';
@@ -1162,34 +1631,30 @@
 
         function filteredRequests() {
           const q = state.search.trim().toLowerCase();
-          return state.requests
-            .slice()
-            .reverse()
-            .filter((r) => {
-              const cs = getCacheStatus(r);
-              if (state.filter === 'ERROR' && r.status < 500) return false;
-              else if (state.filter !== 'ALL' && state.filter !== 'ERROR' && cs !== state.filter) return false;
-              if (q) {
-                const hay = `${r.method || ''} ${r.path || ''} ${r.client_ip || ''} ${r.status || ''} ${r.request_id || ''}`.toLowerCase();
-                if (!hay.includes(q)) return false;
-              }
-              return true;
-            });
+          const list = state.requests.filter((r) => {
+            const cs = getCacheStatus(r);
+            if (state.filter === 'ERROR' && r.status < 500) return false;
+            else if (state.filter !== 'ALL' && state.filter !== 'ERROR' && cs !== state.filter) return false;
+            if (q) {
+              const hay = `${r.method || ''} ${r.path || ''} ${r.client_ip || ''} ${r.status || ''} ${r.request_id || ''}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+          if (state.sortMode === 'slowest') {
+            return list.slice().sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
+          }
+          return list.slice().reverse();
         }
 
-        function renderRequests() {
-          const list = filteredRequests();
-          document.getElementById('req_count').textContent = list.length;
-          const tbody = document.getElementById('req_tbody');
-
+        function renderRowsInto(tbody, list, scopePrefix) {
           if (list.length === 0) {
             tbody.innerHTML = `<tr><td colspan="9" class="empty-state">${state.requests.length === 0 ? 'No proxied requests yet. Try hitting /proxy/ to see traffic here.' : 'No requests match your current filter.'}</td></tr>`;
             return;
           }
-
           const rows = [];
           list.forEach((r) => {
-            const key = `${r.timestamp}|${r.method}|${r.path}|${r.client_ip}|${r.duration_ms}`;
+            const key = `${scopePrefix}|${r.timestamp}|${r.method}|${r.path}|${r.client_ip}|${r.duration_ms}`;
             const cs = getCacheStatus(r);
             const when = new Date(r.timestamp).toLocaleTimeString();
             const isExpanded = state.expandedKey === key;
@@ -1209,6 +1674,7 @@
             `);
 
             if (isExpanded) {
+              const reqId = r.request_id || '';
               rows.push(`
                 <tr class="detail-row">
                   <td colspan="9">
@@ -1219,7 +1685,13 @@
                       <div><div class="detail-label">User-Agent</div><div class="detail-val mono">${esc(r.user_agent || '—')}</div></div>
                       <div><div class="detail-label">Referer</div><div class="detail-val mono">${esc(r.referer || '—')}</div></div>
                       <div><div class="detail-label">Timestamp</div><div class="detail-val mono">${esc(r.timestamp)}</div></div>
-                      <div><div class="detail-label">Request ID</div><div class="detail-val mono">${esc(r.request_id || '—')}</div></div>
+                      <div>
+                        <div class="detail-label">Request ID</div>
+                        <div class="detail-val mono" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                          <span>${esc(reqId || '—')}</span>
+                          ${reqId ? `<button class="copy-id-btn" data-id="${esc(reqId)}" style="padding:2px 6px;font-size:10.5px;">Copy</button>` : ''}
+                        </div>
+                      </div>
                     </div>
                   </td>
                 </tr>
@@ -1236,6 +1708,22 @@
               renderRequests();
             });
           });
+          tbody.querySelectorAll('.copy-id-btn').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              copyText(btn.getAttribute('data-id'), 'Request ID copied');
+            });
+          });
+        }
+
+        function renderRequests() {
+          const latest10 = state.requests.slice(-10).reverse();
+          document.getElementById('overview_req_count').textContent = state.requests.length;
+          renderRowsInto(document.getElementById('overview_tbody'), latest10, 'ov');
+
+          const filtered = filteredRequests();
+          document.getElementById('req_count').textContent = filtered.length;
+          renderRowsInto(document.getElementById('req_tbody'), filtered, 'logs');
         }
 
         async function fetchRequests() {
@@ -1245,7 +1733,7 @@
             const arr = await res.json();
             state.requests = Array.isArray(arr) ? arr : [];
             renderRequests();
-            drawLatencyChart();
+            if (state.view === 'overview') drawLatencyChart();
           } catch (err) {
             console.error('Requests fetch failed:', err);
           }
@@ -1254,6 +1742,8 @@
         function refreshAll() {
           fetchMetrics();
           fetchRequests();
+          if (state.view === 'metrics') fetchPrometheusMetrics();
+          if (state.view === 'health') fetchProbes();
         }
 
         function startPolling() {
@@ -1285,34 +1775,96 @@
 
         document.getElementById('toggle-auto').addEventListener('click', (e) => {
           state.autoRefresh = !state.autoRefresh;
-          const btn = e.currentTarget;
-          btn.classList.toggle('active-toggle', state.autoRefresh);
+          e.currentTarget.classList.toggle('active-toggle', state.autoRefresh);
           document.getElementById('auto-label').textContent = state.autoRefresh ? 'Live 2s' : 'Paused';
           startPolling();
         });
 
         document.getElementById('refresh-btn').addEventListener('click', refreshAll);
 
+        // Nav tab & link handlers
+        document.querySelectorAll('.nav-tab').forEach((btn) => {
+          btn.addEventListener('click', () => switchView(btn.getAttribute('data-view')));
+        });
+        document.querySelectorAll('[data-nav]').forEach((el) => {
+          el.addEventListener('click', (e) => {
+            e.preventDefault();
+            switchView(el.getAttribute('data-nav'));
+          });
+        });
+
+        // Logs controls
         document.getElementById('search-input').addEventListener('input', (e) => {
           state.search = e.target.value;
           renderRequests();
         });
-
-        document.querySelectorAll('.chip').forEach((chip) => {
+        document.querySelectorAll('[data-filter]').forEach((chip) => {
           chip.addEventListener('click', () => {
-            document.querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+            document.querySelectorAll('[data-filter]').forEach((c) => c.classList.remove('active'));
             chip.classList.add('active');
             state.filter = chip.getAttribute('data-filter') || 'ALL';
             renderRequests();
           });
         });
+        document.getElementById('sort-toggle').addEventListener('click', (e) => {
+          state.sortMode = state.sortMode === 'newest' ? 'slowest' : 'newest';
+          e.currentTarget.textContent = state.sortMode === 'newest' ? 'Newest first' : 'Slowest first';
+          renderRequests();
+        });
+        document.getElementById('export-logs-btn').addEventListener('click', () => {
+          const blob = new Blob([JSON.stringify(filteredRequests(), null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `goproxy-requests-${Date.now()}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Exported JSON logs');
+        });
+
+        // Metrics controls
+        document.querySelectorAll('[data-metrics-mode]').forEach((chip) => {
+          chip.addEventListener('click', () => {
+            document.querySelectorAll('[data-metrics-mode]').forEach((c) => c.classList.remove('active'));
+            chip.classList.add('active');
+            state.metricsMode = chip.getAttribute('data-metrics-mode');
+            document.getElementById('metrics-table-pane').style.display = state.metricsMode === 'table' ? 'block' : 'none';
+            document.getElementById('metrics-prom-pane').style.display = state.metricsMode === 'prom' ? 'block' : 'none';
+            document.getElementById('metrics-json-pane').style.display = state.metricsMode === 'json' ? 'block' : 'none';
+          });
+        });
+        document.getElementById('metrics-search').addEventListener('input', (e) => {
+          state.metricsSearch = e.target.value;
+          renderPrometheusTable();
+        });
+        document.getElementById('copy-metrics-btn').addEventListener('click', () => {
+          const txt = state.metricsMode === 'json' ? JSON.stringify(state.metricsJSON || {}, null, 2) : state.metricsPromRaw;
+          copyText(txt, state.metricsMode === 'json' ? 'JSON metrics copied' : 'Prometheus metrics copied');
+        });
+
+        // Health raw endpoint copy URLs
+        document.querySelectorAll('[data-copy]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const path = btn.getAttribute('data-copy');
+            copyText(`${window.location.origin}${path}`, `Copied ${path}`);
+          });
+        });
+
+        window.addEventListener('hashchange', () => {
+          const h = window.location.hash.replace('#', '');
+          if (h) switchView(h);
+        });
 
         let resizeTimer = null;
         window.addEventListener('resize', () => {
           clearTimeout(resizeTimer);
-          resizeTimer = setTimeout(drawLatencyChart, 120);
+          resizeTimer = setTimeout(() => {
+            if (state.view === 'overview') drawLatencyChart();
+          }, 120);
         });
 
+        const initial = window.location.hash.replace('#', '') || 'overview';
+        switchView(initial);
         refreshAll();
         startPolling();
       })();
