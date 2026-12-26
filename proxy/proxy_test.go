@@ -525,6 +525,74 @@ func TestExpiresHeaderEndToEnd(t *testing.T) {
 	}
 }
 
+func TestCookieRequestsNotSharedUnlessPublic(t *testing.T) {
+	tests := []struct {
+		name         string
+		cacheControl string
+		vary         string
+		// cookies are sent in order to the same URL; "" sends no Cookie header.
+		cookies []string
+		want    []string // X-Cache per request
+	}{
+		{"different cookies", "", "", []string{"session=alice", "session=bob"}, []string{"MISS", "MISS"}},
+		{"cookie response not stored for anonymous", "", "", []string{"session=alice", ""}, []string{"MISS", "MISS"}},
+		{"anonymous response not served to cookie", "max-age=60", "", []string{"", "session=bob"}, []string{"MISS", "MISS"}},
+		{"vary cookie without opt-in", "", "Cookie", []string{"session=alice", "session=alice"}, []string{"MISS", "MISS"}},
+		{"public with vary cookie", "public", "Cookie", []string{"session=alice", "session=bob", "session=alice", "session=bob"}, []string{"MISS", "MISS", "HIT", "HIT"}},
+		{"s-maxage", "s-maxage=60", "", []string{"session=alice", "session=bob"}, []string{"MISS", "HIT"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits int64
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt64(&hits, 1)
+				if tc.cacheControl != "" {
+					w.Header().Set("Cache-Control", tc.cacheControl)
+				}
+				if tc.vary != "" {
+					w.Header().Set("Vary", tc.vary)
+				}
+				fmt.Fprintf(w, "hello %s", r.Header.Get("Cookie"))
+			}))
+			defer backend.Close()
+
+			cm := cache.New(time.Minute)
+			defer cm.Close()
+			rl := ratelimit.New(100)
+			defer rl.Close()
+			rp := New(backend.URL, cm, rl, metrics.New())
+
+			var wantHits int64
+			for i, cookie := range tc.cookies {
+				req := httptest.NewRequest(http.MethodGet, "http://proxy.local/me", nil)
+				if cookie != "" {
+					req.Header.Set("Cookie", cookie)
+				}
+				w := httptest.NewRecorder()
+				rp.HandleRequest(w, req)
+
+				if got := w.Header().Get("X-Cache"); got != tc.want[i] {
+					t.Errorf("request %d: X-Cache = %q, want %q", i, got, tc.want[i])
+				}
+				if tc.want[i] == "MISS" {
+					wantHits++
+				}
+				// Only an opted-in response without Vary may be shared across cookies.
+				want := "hello " + cookie
+				if tc.name == "s-maxage" {
+					want = "hello session=alice"
+				}
+				if got := w.Body.String(); got != want {
+					t.Errorf("request %d: body = %q, want %q", i, got, want)
+				}
+			}
+			if got := atomic.LoadInt64(&hits); got != wantHits {
+				t.Errorf("backend hits = %d, want %d", got, wantHits)
+			}
+		})
+	}
+}
+
 func TestProxyUpgradeRequest(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") == "" {
