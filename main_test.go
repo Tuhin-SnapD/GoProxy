@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -83,5 +86,41 @@ func TestParseFlagsConfig(t *testing.T) {
 	}
 	if !reflect.DeepEqual(config, want) {
 		t.Fatalf("parseFlags() config = %#v, want %#v", config, want)
+	}
+}
+
+func TestFlagExitCode(t *testing.T) {
+	if len(os.Args) == 4 && os.Args[2] == "--" {
+		switch os.Args[3] {
+		case "--help", "--unknown-flag":
+			os.Args = []string{os.Args[0], os.Args[3]}
+			main()
+			return
+		default:
+			t.Fatal("unexpected test argument")
+		}
+	}
+
+	for _, tt := range []struct {
+		arg      string
+		wantCode int
+		wantText string
+	}{
+		{"--help", 0, "Usage of goproxy:"},
+		{"--unknown-flag", 2, "flag provided but not defined: -unknown-flag"},
+	} {
+		t.Run(tt.arg, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestFlagExitCode$", "--", tt.arg)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			if cmd.ProcessState == nil {
+				t.Fatal(err)
+			}
+			out := stderr.String()
+			if got := cmd.ProcessState.ExitCode(); got != tt.wantCode || !strings.HasPrefix(out, tt.wantText+"\n") || strings.Contains(out, "flag: help requested") {
+				t.Fatalf("%s: exit %d, want %d and %q, got %s", tt.arg, got, tt.wantCode, tt.wantText, out)
+			}
+		})
 	}
 }

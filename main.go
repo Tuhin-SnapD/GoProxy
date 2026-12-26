@@ -42,6 +42,9 @@ var embeddedUI embed.FS
 
 func main() {
 	config, err := parseFlags(os.Args[1:])
+	if err == flag.ErrHelp {
+		return
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
