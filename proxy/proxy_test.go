@@ -1,9 +1,13 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -586,5 +590,108 @@ func TestCookieRequestsNotSharedUnlessPublic(t *testing.T) {
 				t.Errorf("backend hits = %d, want %d", got, wantHits)
 			}
 		})
+	}
+}
+
+func TestProxyUpgradeRequest(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "" {
+			fmt.Fprint(w, "plain")
+			return
+		}
+		conn, brw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("backend hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		fmt.Fprint(brw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nfrom-backend\n")
+		if err := brw.Flush(); err != nil {
+			t.Errorf("backend flush: %v", err)
+		}
+	}))
+	defer backend.Close()
+
+	cm := cache.New(time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(100)
+	defer rl.Close()
+	mc := metrics.New()
+	rp := New(backend.URL, cm, rl, mc)
+
+	done := make(chan struct{}, 1)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rp.HandleRequest(w, r)
+		if r.Header.Get("Upgrade") != "" {
+			done <- struct{}{}
+		}
+	}))
+	defer front.Close()
+
+	get := func() (string, string) {
+		t.Helper()
+		resp, err := http.Get(front.URL + "/ws")
+		if err != nil {
+			t.Fatalf("GET: %v", err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		return resp.Header.Get("X-Cache"), string(body)
+	}
+
+	// A cached plain response for the same URL must not answer the upgrade.
+	get()
+	if status, body := get(); status != "HIT" || body != "plain" {
+		t.Fatalf("expected cached plain response, got %q %q", status, body)
+	}
+
+	conn, err := net.Dial("tcp", front.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+	fmt.Fprint(conn, "GET /ws HTTP/1.1\r\nHost: proxy.local\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n")
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("expected 101, got %d", resp.StatusCode)
+	}
+	line, err := br.ReadString('\n')
+	if err != nil || line != "from-backend\n" {
+		t.Fatalf("expected data from backend, got %q, %v", line, err)
+	}
+
+	// The tunnel stays open until both ends close.
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy handler did not finish")
+	}
+	rec := httptest.NewRecorder()
+	mc.HandleRecentRequests(rec, httptest.NewRequest(http.MethodGet, "/requests.json", nil))
+	var logs []metrics.RequestLogEntry
+	if err := json.Unmarshal(rec.Body.Bytes(), &logs); err != nil {
+		t.Fatalf("decode logs: %v", err)
+	}
+	last := logs[len(logs)-1]
+	if last.Status != http.StatusSwitchingProtocols || last.CacheStatus != "BYPASS" {
+		t.Fatalf("expected a logged 101 BYPASS request, got %+v", last)
+	}
+
+	if status, body := get(); status != "HIT" || body != "plain" {
+		t.Fatalf("upgrade must not replace the cached response, got %q %q", status, body)
 	}
 }

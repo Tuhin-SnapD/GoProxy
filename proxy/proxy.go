@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -414,6 +415,10 @@ func requestAllowsCache(r *http.Request) bool {
 	if r.Header.Get("Authorization") != "" {
 		return false
 	}
+	// A protocol switch needs the backend; a stored response cannot answer it.
+	if r.Header.Get("Upgrade") != "" {
+		return false
+	}
 	// The backend decides how to serve range and conditional range requests.
 	if r.Header.Get("Range") != "" || r.Header.Get("If-Range") != "" {
 		return false
@@ -705,6 +710,20 @@ func (rc *responseCapture) Flush() {
 	if fl, ok := rc.ResponseWriter.(http.Flusher); ok {
 		fl.Flush()
 	}
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (rc *responseCapture) Unwrap() http.ResponseWriter {
+	return rc.ResponseWriter
+}
+
+// Hijack records the 101 status, which ReverseProxy writes straight to the connection.
+func (rc *responseCapture) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, brw, err := http.NewResponseController(rc.ResponseWriter).Hijack()
+	if err == nil {
+		rc.statusCode = http.StatusSwitchingProtocols
+	}
+	return conn, brw, err
 }
 
 func (rc *responseCapture) captureHeaders() {

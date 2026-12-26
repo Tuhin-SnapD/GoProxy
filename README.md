@@ -17,6 +17,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 ### Caching (`cache/`, `proxy/`)
 - Caches `200 OK` responses to `GET` requests (configurable max TTL and entry cap).
 - Honors upstream **`Cache-Control`** directives: `s-maxage` (takes precedence for shared caches), `max-age` (clamped to `-cache-ttl`), `no-store`, `no-cache`, `private`, and responses containing `Set-Cookie`.
+- Requests with an **`Upgrade`** header (e.g. WebSocket) bypass the cache and are tunnelled to the backend.
 - Respects request **`Authorization`** and **`Cache-Control: no-store` / `no-cache`** by bypassing cache.
 - A request with a **`Cookie`** header is answered from the cache, and its response stored, only when the response has `Cache-Control: public` or `s-maxage`.
 - Full **`Vary`** header support (separate cache entries per canonicalized header combination; `Vary: *` is never cached).
@@ -174,7 +175,6 @@ curl -s http://localhost:8080/metrics.json
 - **In-memory single-process state:** cache, rate-limit counters, and metrics are not persisted across restarts or shared across replicas.
 - **Single upstream backend:** no routing rules, load balancing, or circuit breaker.
 - **Rate-limiter IP map cap:** tracked IPs are capped at 50000 with inactive-first eviction and swept every 5 minutes, but the cap is not configurable and not reported on `/metrics` yet (issue #15).
-- **No protocol upgrades yet:** WebSocket/h2c requests through `/proxy/` fail with `502` because the response wrapper cannot be hijacked (issue #7).
 - **Cache key is the URL plus `Vary` only:** `Range` requests are answered from the cached full body (issue #9).
 - **Fixed server timeouts:** read and write timeouts are 30s, so a response that streams for longer is cut mid-flight (issue #14).
 - **Entry-count cache limit:** memory is bounded by `-max-cache-entries`, not by bytes (issue #13).
