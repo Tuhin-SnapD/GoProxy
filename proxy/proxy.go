@@ -278,7 +278,10 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 		lookupKey = buildVaryKey(baseKey, varyHeaders, r.Header)
 	}
 
-	if cached := rp.cacheManager.Get(lookupKey); cached != nil {
+	// A response to a request with a Cookie may be personal, so it is shared only if the origin says so.
+	hasCookie := r.Header.Get("Cookie") != ""
+
+	if cached := rp.cacheManager.Get(lookupKey); cached != nil && (!hasCookie || allowsSharedCache(cached.Headers)) {
 		rp.metricsCollector.IncrementCacheHits()
 
 		copySafeHeaders(w.Header(), cached.Headers)
@@ -355,7 +358,7 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 	if capture.statusCode == http.StatusOK && !capture.truncated {
 		varyNames, hasWildcardVary := parseVaryHeader(capture.headers)
 		ttl, cacheable := resolveCacheTTL(capture.headers, rp.cacheManager.TTL())
-		if cacheable && !hasWildcardVary && ttl > 0 {
+		if cacheable && !hasWildcardVary && ttl > 0 && (!hasCookie || allowsSharedCache(capture.headers)) {
 			safeHeaders := make(map[string][]string, len(capture.headers))
 			for k, vals := range capture.headers {
 				ck := http.CanonicalHeaderKey(k)
@@ -420,6 +423,17 @@ func requestAllowsCache(r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+// allowsSharedCache reports whether Cache-Control has public or s-maxage.
+func allowsSharedCache(h http.Header) bool {
+	for _, part := range strings.Split(strings.ToLower(h.Get("Cache-Control")), ",") {
+		directive := strings.TrimSpace(part)
+		if directive == "public" || strings.HasPrefix(directive, "s-maxage=") {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveCacheTTL inspects Cache-Control and Set-Cookie headers per RFC 9111 basics.
