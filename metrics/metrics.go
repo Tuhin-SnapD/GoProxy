@@ -38,6 +38,8 @@ type Collector struct {
 
 	startTime    time.Time
 	cacheSizeFn  func() int
+	trackedIPsFn func() int
+	maxIPs       int
 	configMu     sync.RWMutex
 	backendURL   string
 	rateLimitRPM int
@@ -55,6 +57,13 @@ func New() *Collector {
 func (c *Collector) SetCacheSizeFunc(fn func() int) {
 	c.configMu.Lock()
 	c.cacheSizeFn = fn
+	c.configMu.Unlock()
+}
+
+func (c *Collector) SetTrackedIPsFunc(fn func() int, maxIPs int) {
+	c.configMu.Lock()
+	c.trackedIPsFn = fn
+	c.maxIPs = maxIPs
 	c.configMu.Unlock()
 }
 
@@ -118,6 +127,8 @@ type Snapshot struct {
 	UptimeSeconds         int64   `json:"uptime_seconds"`
 	BackendURL            string  `json:"backend_url,omitempty"`
 	RateLimitPerMin       int     `json:"rate_limit_per_min,omitempty"`
+	RateLimitTrackedIPs   int     `json:"rate_limit_tracked_ips"`
+	RateLimitMaxIPs       int     `json:"rate_limit_max_ips"`
 	CacheTTLSeconds       float64 `json:"cache_ttl_seconds,omitempty"`
 }
 
@@ -179,6 +190,8 @@ func (c *Collector) Snapshot() Snapshot {
 
 	c.configMu.RLock()
 	cacheSizeFn := c.cacheSizeFn
+	trackedIPsFn := c.trackedIPsFn
+	maxIPs := c.maxIPs
 	backendURL := c.backendURL
 	rateLimitRPM := c.rateLimitRPM
 	cacheTTLSec := c.cacheTTLSec
@@ -187,6 +200,10 @@ func (c *Collector) Snapshot() Snapshot {
 	cacheSize := 0
 	if cacheSizeFn != nil {
 		cacheSize = cacheSizeFn()
+	}
+	trackedIPs := 0
+	if trackedIPsFn != nil {
+		trackedIPs = trackedIPsFn()
 	}
 
 	return Snapshot{
@@ -206,6 +223,8 @@ func (c *Collector) Snapshot() Snapshot {
 		UptimeSeconds:         int64(time.Since(c.startTime).Seconds()),
 		BackendURL:            backendURL,
 		RateLimitPerMin:       rateLimitRPM,
+		RateLimitTrackedIPs:   trackedIPs,
+		RateLimitMaxIPs:       maxIPs,
 		CacheTTLSeconds:       cacheTTLSec,
 	}
 }
@@ -276,6 +295,14 @@ goproxy_uptime_seconds %d
 # TYPE goproxy_rate_limit_per_min gauge
 goproxy_rate_limit_per_min %d
 
+# HELP goproxy_rate_limit_tracked_ips Current number of client IPs tracked by the rate limiter
+# TYPE goproxy_rate_limit_tracked_ips gauge
+goproxy_rate_limit_tracked_ips %d
+
+# HELP goproxy_rate_limit_max_ips Maximum number of client IPs tracked by the rate limiter
+# TYPE goproxy_rate_limit_max_ips gauge
+goproxy_rate_limit_max_ips %d
+
 # HELP goproxy_cache_ttl_seconds Configured maximum cache lifetime in seconds
 # TYPE goproxy_cache_ttl_seconds gauge
 goproxy_cache_ttl_seconds %g
@@ -299,6 +326,8 @@ goproxy_backend_info{backend="%s"} 1
 		s.ResponseTimeSamples,
 		s.UptimeSeconds,
 		s.RateLimitPerMin,
+		s.RateLimitTrackedIPs,
+		s.RateLimitMaxIPs,
 		s.CacheTTLSeconds,
 		prometheusLabelEscaper.Replace(s.BackendURL),
 	)

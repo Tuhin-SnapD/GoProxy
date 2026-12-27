@@ -7,11 +7,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"goproxy/ratelimit"
 )
 
 func TestSnapshotAndHandlers(t *testing.T) {
+	limiter := ratelimit.NewWithMaxIPs(100, 3)
+	defer limiter.Close()
 	c := New()
 	c.SetCacheSizeFunc(func() int { return 7 })
+	c.SetTrackedIPsFunc(limiter.TrackedIPs, 3)
 	c.SetConfig("http://localhost:8081", 100, 5*time.Minute+125*time.Millisecond)
 
 	c.IncrementTotalRequests()
@@ -27,7 +32,11 @@ func TestSnapshotAndHandlers(t *testing.T) {
 		c.RecordResponseTime(time.Duration(i) * time.Millisecond)
 	}
 
+	limiter.Allow("192.0.2.1")
 	s := c.Snapshot()
+	if s.RateLimitTrackedIPs != 1 || s.RateLimitMaxIPs != 3 {
+		t.Fatalf("unexpected rate limit IP counts: %+v", s)
+	}
 	if s.TotalRequests != 3 || s.CacheHits != 1 || s.CacheMisses != 1 || s.CacheBypasses != 1 {
 		t.Fatalf("unexpected counters: %+v", s)
 	}
@@ -40,6 +49,9 @@ func TestSnapshotAndHandlers(t *testing.T) {
 	if s.P95ResponseTimeMs <= s.P50ResponseTimeMs {
 		t.Fatalf("expected p95 > p50, got p50=%v p95=%v", s.P50ResponseTimeMs, s.P95ResponseTimeMs)
 	}
+
+	// Both endpoints should pick up new IPs after the first snapshot.
+	limiter.Allow("192.0.2.2")
 
 	// Prometheus endpoint
 	rr := httptest.NewRecorder()
@@ -57,6 +69,10 @@ func TestSnapshotAndHandlers(t *testing.T) {
 	for _, line := range []string{
 		"# TYPE goproxy_rate_limit_per_min gauge",
 		"goproxy_rate_limit_per_min 100",
+		"# TYPE goproxy_rate_limit_tracked_ips gauge",
+		"goproxy_rate_limit_tracked_ips 2",
+		"# TYPE goproxy_rate_limit_max_ips gauge",
+		"goproxy_rate_limit_max_ips 3",
 		"# TYPE goproxy_cache_ttl_seconds gauge",
 		"goproxy_cache_ttl_seconds 300.125",
 		"# TYPE goproxy_backend_info gauge",
@@ -75,6 +91,7 @@ func TestSnapshotAndHandlers(t *testing.T) {
 		t.Fatalf("invalid JSON metrics: %v", err)
 	}
 	if parsed.CacheSize != 7 || parsed.BackendURL != "http://localhost:8081" ||
+		parsed.RateLimitTrackedIPs != 2 || parsed.RateLimitMaxIPs != 3 ||
 		parsed.RateLimitPerMin != 100 || parsed.CacheTTLSeconds != 300.125 {
 		t.Fatalf("unexpected JSON snapshot: %+v", parsed)
 	}

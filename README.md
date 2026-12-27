@@ -45,6 +45,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
   - `goproxy_average_response_time`, `goproxy_response_time_p50_ms`, `goproxy_response_time_p95_ms`, `goproxy_response_time_p99_ms`
   - `goproxy_response_time_samples`, `goproxy_uptime_seconds` (`gauge`)
   - `goproxy_rate_limit_per_min`, `goproxy_cache_ttl_seconds`, `goproxy_backend_info` (gauges, with the backend URL on the `backend` label)
+  - `goproxy_rate_limit_tracked_ips` and `goproxy_rate_limit_max_ips` (gauges for the current count and configured cap)
 - **JSON metrics** at `/metrics.json` and **recent request ring buffer** (last 200 requests) at `/requests.json`.
 - **Health & readiness probes:** `/health` (returns `OK` or JSON with `Accept: application/json`) and `/ready` (TCP reachability probe to backend).
 - **Embedded Dashboard (`/`):** Dark/light theme toggle, balanced KPI cards, live health indicator, per-request latency area chart with hover tooltips, traffic breakdown bars, searchable/filterable request table (`All`, `HIT`, `MISS`, `Bypass`, `429`, `5xx`), expandable row details (including `Request ID`), and full HTML escaping to prevent XSS.
@@ -96,6 +97,7 @@ go build -tags testserver -o test_server test_server.go
 | `-admin-port` | `string` | `""` | Optional separate port for `/`, `/metrics`, `/metrics.json`, `/requests.json`, and `/ready` |
 | `-backend` | `string` | `"http://localhost:8081"` | Backend base URL (must include scheme and host) |
 | `-rate-limit` | `int` | `100` | Max requests per client IP per minute |
+| `-max-rate-limit-ips` | `int` | `50000` | Maximum number of distinct client IPs the rate limiter tracks (at least 1) |
 | `-cache-ttl` | `duration` | `5m` | Maximum TTL for cached `GET` responses |
 | `-max-cache-entries` | `int` | `10000` | Maximum number of cached entries before eviction |
 | `-max-cache-body-bytes` | `int` | `5242880` (5 MiB) | Maximum response body size buffered for caching |
@@ -174,7 +176,7 @@ curl -s http://localhost:8080/metrics.json
 - **No TLS listener:** terminate HTTPS at a reverse proxy (Caddy/Nginx/ALB) in front of GoProxy.
 - **In-memory single-process state:** cache, rate-limit counters, and metrics are not persisted across restarts or shared across replicas.
 - **Single upstream backend:** no routing rules, load balancing, or circuit breaker.
-- **Rate-limiter IP map cap:** tracked IPs are capped at 50000 with inactive-first eviction and swept every 5 minutes, but the cap is not configurable and not reported on `/metrics` yet (issue #15).
+- **Rate-limiter IP cap:** At `-max-rate-limit-ips`, the limiter evicts inactive IPs first, then the least recently active IP if needed. Eviction resets that IP's counter. Compare `rate_limit_tracked_ips` with `rate_limit_max_ips` in `/metrics.json` to see how close the limiter is to the cap.
 - **Cache key is the URL plus `Vary` only:** `Range` requests are answered from the cached full body (issue #9).
 - **Fixed server timeouts:** read and write timeouts are 30s, so a response that streams for longer is cut mid-flight (issue #14).
 - **Entry-count cache limit:** memory is bounded by `-max-cache-entries`, not by bytes (issue #13).
