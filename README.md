@@ -15,7 +15,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 ## Key Features
 
 ### Caching (`cache/`, `proxy/`)
-- Caches `200 OK` responses to `GET` requests (configurable max TTL and entry cap).
+- Caches `200 OK` responses to `GET` requests (configurable max TTL, entry and body byte caps).
 - Honors upstream **`Cache-Control`** directives: `s-maxage` (takes precedence for shared caches), `max-age` (clamped to `-cache-ttl`), `no-store`, `no-cache`, `private`, and responses containing `Set-Cookie`.
 - Requests with an **`Upgrade`** header (e.g. WebSocket) bypass the cache and are tunnelled to the backend.
 - Respects request **`Authorization`** and **`Cache-Control: no-store` / `no-cache`** by bypassing cache.
@@ -24,7 +24,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 - Conditional **`ETag` / `If-None-Match`** handling returning `304 Not Modified` on cache hits (including weak `W/` tags).
 - Deep-copies cached headers and bodies to prevent concurrent mutation races.
 - Strips RFC 9110 hop-by-hop headers when replaying cached responses.
-- Bounds memory with **`-max-cache-entries`** (expired-first eviction) and **`-max-cache-body-bytes`** (streams oversized responses without buffering them).
+- Bounds memory with **`-max-cache-entries`** (expired-first eviction), **`-max-cache-bytes`** (combined body budget), and **`-max-cache-body-bytes`** (streams oversized responses without buffering them).
 - Emits **`X-Cache`** (`HIT`, `MISS`, or `BYPASS`) and **`Age`** headers.
 
 ### Protection & Security
@@ -41,7 +41,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 - **`X-Request-Id`** correlation IDs (validates/preserves safe incoming IDs up to 64 chars or generates a random 32-hex-char ID), echoed on responses, forwarded upstream, logged, and shown in the dashboard.
 - **Prometheus metrics** at `/metrics` (`text/plain; version=0.0.4`):
   - `goproxy_total_requests`, `goproxy_cache_hits`, `goproxy_cache_misses`, `goproxy_cache_bypasses`
-  - `goproxy_blocked_requests`, `goproxy_error_requests`, `goproxy_cache_entries`, `goproxy_cache_hit_rate`
+  - `goproxy_blocked_requests`, `goproxy_error_requests`, `goproxy_cache_entries`, `goproxy_cache_bytes`, `goproxy_cache_hit_rate`
   - `goproxy_average_response_time`, `goproxy_response_time_p50_ms`, `goproxy_response_time_p95_ms`, `goproxy_response_time_p99_ms`
   - `goproxy_response_time_samples`, `goproxy_uptime_seconds` (`gauge`)
   - `goproxy_rate_limit_per_min`, `goproxy_cache_ttl_seconds`, `goproxy_backend_info` (gauges, with the backend URL on the `backend` label)
@@ -98,6 +98,7 @@ go build -tags testserver -o test_server test_server.go
 | `-rate-limit` | `int` | `100` | Max requests per client IP per minute |
 | `-cache-ttl` | `duration` | `5m` | Maximum TTL for cached `GET` responses |
 | `-max-cache-entries` | `int` | `10000` | Maximum number of cached entries before eviction |
+| `-max-cache-bytes` | `int64` | `268435456` (256 MiB) | Total retained body bytes. Evict expired entries first, then the soonest to expire. Bodies over budget are never stored. |
 | `-max-cache-body-bytes` | `int` | `5242880` (5 MiB) | Maximum response body size buffered for caching |
 | `-trust-proxy` | `bool` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` headers for client IP |
 | `-upstream-timeout` | `duration` | `30s` | Timeout waiting for backend response headers |
@@ -177,7 +178,7 @@ curl -s http://localhost:8080/metrics.json
 - **Rate-limiter IP map cap:** tracked IPs are capped at 50000 with inactive-first eviction and swept every 5 minutes, but the cap is not configurable and not reported on `/metrics` yet (issue #15).
 - **Cache key is the URL plus `Vary` only:** `Range` requests are answered from the cached full body (issue #9).
 - **Fixed server timeouts:** read and write timeouts are 30s, so a response that streams for longer is cut mid-flight (issue #14).
-- **Entry-count cache limit:** memory is bounded by `-max-cache-entries`, not by bytes (issue #13).
+- **Cache accounting:** `cache_bytes` includes expired bodies awaiting cleanup. Allow additional memory for headers, keys, and in-flight requests.
 
 ---
 

@@ -2,11 +2,13 @@ package cache
 
 import (
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 )
 
 const DefaultMaxEntries = 10000
+const DefaultMaxBytes int64 = 256 << 20
 
 type Response struct {
 	StatusCode  int
@@ -23,6 +25,8 @@ type Manager struct {
 	varyIndex  sync.Map
 	ttl        time.Duration
 	maxEntries int
+	maxBytes   int64
+	bodyBytes  int64
 	countMu    sync.Mutex
 	count      int
 	stopChan   chan struct{}
@@ -34,12 +38,21 @@ func New(ttl time.Duration) *Manager {
 }
 
 func NewWithMaxEntries(ttl time.Duration, maxEntries int) *Manager {
+	return NewWithLimits(ttl, maxEntries, DefaultMaxBytes)
+}
+
+// NewWithLimits bounds the number of responses and their combined body bytes.
+func NewWithLimits(ttl time.Duration, maxEntries int, maxBytes int64) *Manager {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
 	if maxEntries <= 0 {
 		maxEntries = DefaultMaxEntries
 	}
 	manager := &Manager{
 		ttl:        ttl,
 		maxEntries: maxEntries,
+		maxBytes:   maxBytes,
 		stopChan:   make(chan struct{}),
 	}
 
@@ -115,6 +128,10 @@ func (m *Manager) SetWithTTL(key string, response *Response, ttl time.Duration) 
 	if response == nil || ttl <= 0 {
 		return
 	}
+	size := int64(len(response.Body))
+	if size > m.maxBytes {
+		return
+	}
 	now := time.Now()
 	entry := cloneResponse(response)
 	if entry.CreatedAt.IsZero() {
@@ -122,54 +139,61 @@ func (m *Manager) SetWithTTL(key string, response *Response, ttl time.Duration) 
 	}
 	entry.ExpiresAt = now.Add(ttl)
 
-	if _, loaded := m.cache.Load(key); !loaded {
-		m.countMu.Lock()
-		if m.count >= m.maxEntries {
-			m.evictLocked(now)
-		}
-		m.cache.Store(key, entry)
-		m.count++
-		m.countMu.Unlock()
-		return
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
+	// Charge a replacement only once, before deciding whether other keys must go.
+	m.deleteLocked(key)
+	if m.count >= m.maxEntries || m.bodyBytes > m.maxBytes-size {
+		m.evictLocked(now, size)
 	}
-
 	m.cache.Store(key, entry)
+	m.count++
+	m.bodyBytes += size
 }
 
-// evictLocked removes expired entries first, and if still full evicts the soonest-to-expire entry.
-// Caller must hold m.countMu.
-func (m *Manager) evictLocked(now time.Time) {
-	removed := 0
-	var oldestKey any
-	var oldestExpiry time.Time
+func (m *Manager) deleteLocked(key any) {
+	if old, ok := m.cache.LoadAndDelete(key); ok {
+		m.count--
+		m.bodyBytes -= int64(len(old.(*Response).Body))
+	}
+}
 
-	m.cache.Range(func(key, value interface{}) bool {
-		resp := value.(*Response)
-		if now.After(resp.ExpiresAt) {
-			m.cache.Delete(key)
-			removed++
-			return true
-		}
-		if oldestKey == nil || resp.ExpiresAt.Before(oldestExpiry) {
-			oldestKey = key
-			oldestExpiry = resp.ExpiresAt
+// Expired entries go first. Sort live entries once if the incoming response
+// needs more than one eviction.
+func (m *Manager) evictLocked(now time.Time, size int64) {
+	type candidate struct {
+		key    any
+		expiry time.Time
+	}
+	var first candidate
+	m.cache.Range(func(key, value any) bool {
+		expiry := value.(*Response).ExpiresAt
+		if now.After(expiry) {
+			m.deleteLocked(key)
+		} else {
+			if first.key == nil || expiry.Before(first.expiry) {
+				first = candidate{key, expiry}
+			}
 		}
 		return true
 	})
-
-	if removed > 0 {
-		m.count -= removed
-		if m.count < 0 {
-			m.count = 0
-		}
+	if m.count < m.maxEntries && m.bodyBytes <= m.maxBytes-size {
+		return
 	}
-
-	if m.count >= m.maxEntries && oldestKey != nil {
-		if _, deleted := m.cache.LoadAndDelete(oldestKey); deleted {
-			m.count--
-			if m.count < 0 {
-				m.count = 0
-			}
+	m.deleteLocked(first.key)
+	if m.count < m.maxEntries && m.bodyBytes <= m.maxBytes-size {
+		return
+	}
+	live := make([]candidate, 0, m.count)
+	m.cache.Range(func(key, value any) bool {
+		live = append(live, candidate{key, value.(*Response).ExpiresAt})
+		return true
+	})
+	sort.Slice(live, func(i, j int) bool { return live[i].expiry.Before(live[j].expiry) })
+	for _, item := range live {
+		m.deleteLocked(item.key)
+		if m.count < m.maxEntries && m.bodyBytes <= m.maxBytes-size {
+			break
 		}
 	}
 }
@@ -181,20 +205,27 @@ func (m *Manager) Get(key string) *Response {
 	}
 	response := value.(*Response)
 	if time.Now().After(response.ExpiresAt) {
-		m.Delete(key)
+		m.countMu.Lock()
+		if current, _ := m.cache.Load(key); current == response {
+			m.deleteLocked(key)
+		}
+		m.countMu.Unlock()
 		return nil
 	}
 	return cloneResponse(response)
 }
 
 func (m *Manager) Delete(key string) {
-	if _, loaded := m.cache.LoadAndDelete(key); loaded {
-		m.countMu.Lock()
-		if m.count > 0 {
-			m.count--
-		}
-		m.countMu.Unlock()
-	}
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
+	m.deleteLocked(key)
+}
+
+// Bytes reports retained body bytes, including expired entries awaiting cleanup.
+func (m *Manager) Bytes() int64 {
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
+	return m.bodyBytes
 }
 
 func (m *Manager) Clear() {
@@ -209,6 +240,7 @@ func (m *Manager) Clear() {
 		return true
 	})
 	m.count = 0
+	m.bodyBytes = 0
 }
 
 func (m *Manager) Size() int {
@@ -239,25 +271,15 @@ func (m *Manager) cleanup() {
 }
 
 func (m *Manager) removeExpired() {
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
 	now := time.Now()
-	removed := 0
-	m.cache.Range(func(key, value interface{}) bool {
-		response := value.(*Response)
-		if now.After(response.ExpiresAt) {
-			if _, deleted := m.cache.LoadAndDelete(key); deleted {
-				removed++
-			}
+	m.cache.Range(func(key, value any) bool {
+		if now.After(value.(*Response).ExpiresAt) {
+			m.deleteLocked(key)
 		}
 		return true
 	})
-	if removed > 0 {
-		m.countMu.Lock()
-		m.count -= removed
-		if m.count < 0 {
-			m.count = 0
-		}
-		m.countMu.Unlock()
-	}
 }
 
 func (m *Manager) Close() {
