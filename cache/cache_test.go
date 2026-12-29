@@ -62,6 +62,66 @@ func TestCacheMaxEntriesEviction(t *testing.T) {
 	}
 }
 
+func TestVaryIndexFollowsEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ttl    time.Duration
+		remove func(*Manager)
+	}{
+		{"delete", time.Minute, func(m *Manager) { m.Delete("k") }},
+		{"cleanup", time.Nanosecond, func(m *Manager) { m.removeExpired() }},
+		{"lookup", time.Nanosecond, func(m *Manager) { m.Get("k") }},
+		{"eviction", time.Minute, func(m *Manager) { m.Set("other", &Response{}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithMaxEntries(time.Hour, 1)
+			defer m.Close()
+			m.SetVaryHeaders("k", []string{"Accept"})
+			m.SetWithTTL("k", &Response{}, tc.ttl)
+			if m.GetVaryHeaders("k") == nil {
+				t.Fatal("missing Vary index after insertion")
+			}
+			if tc.ttl == time.Nanosecond {
+				time.Sleep(time.Millisecond)
+			}
+			tc.remove(m)
+			if got := m.GetVaryHeaders("k"); got != nil {
+				t.Fatalf("stale Vary index after removal: %v", got)
+			}
+		})
+	}
+}
+
+func TestVarySiblingsAndPolicyChange(t *testing.T) {
+	m := New(time.Hour)
+	defer m.Close()
+	page := &Response{VaryHeaders: []string{"Accept-Language"}}
+	m.SetVariantWithTTL("/", "/", &Response{}, time.Hour)
+	m.SetVariantWithTTL("/", "en", page, time.Hour)
+	if m.Get("/") != nil {
+		t.Fatal("plain response could resurface after the last variant expires")
+	}
+	m.SetVariantWithTTL("/", "fr", page, time.Hour)
+	m.SetVariantWithTTL("/", "fr", page, time.Hour)
+	m.Delete("en")
+	if m.Get("fr") == nil || m.GetVaryHeaders("/") == nil {
+		t.Fatal("deleting one variant hid its sibling")
+	}
+	m.SetVariantWithTTL("/", "br", &Response{VaryHeaders: []string{"Accept-Encoding"}}, time.Hour)
+	if m.Get("fr") != nil || m.Size() != 1 {
+		t.Fatal("a change of Vary headers left obsolete variants")
+	}
+	m.Delete("br")
+	if m.GetVaryHeaders("/") != nil {
+		t.Fatal("removing the last variant left its index")
+	}
+	m.SetVariantWithTTL("/", "en", page, time.Hour)
+	m.Delete("/")
+	if m.Get("en") != nil || m.GetVaryHeaders("/") != nil {
+		t.Fatal("deleting the base key left a variant behind")
+	}
+}
+
 func TestCacheClearAndConcurrentAccess(t *testing.T) {
 	m := New(time.Minute)
 	defer m.Close()

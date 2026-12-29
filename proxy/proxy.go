@@ -373,11 +373,10 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 
 			storeKey := baseKey
 			if len(varyNames) > 0 {
-				rp.cacheManager.SetVaryHeaders(baseKey, varyNames)
 				storeKey = buildVaryKey(baseKey, varyNames, r.Header)
 			}
 
-			rp.cacheManager.SetWithTTL(storeKey, &cache.Response{
+			rp.cacheManager.SetVariantWithTTL(baseKey, storeKey, &cache.Response{
 				StatusCode:  capture.statusCode,
 				Headers:     safeHeaders,
 				Body:        capture.body.Bytes(),
