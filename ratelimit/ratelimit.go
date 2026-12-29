@@ -65,12 +65,10 @@ func (m *Manager) Limit() int {
 }
 
 func (m *Manager) TrackedIPs() int {
-	count := 0
-	m.limiters.Range(func(_, _ interface{}) bool {
-		count++
-		return true
-	})
-	return count
+	// A map scan can count both an evicted IP and its replacement.
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
+	return m.count
 }
 
 func (m *Manager) getOrCreateLimiter(ip string) *IPLimiter {

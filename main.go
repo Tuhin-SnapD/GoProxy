@@ -29,6 +29,7 @@ type Config struct {
 	AdminPort         string
 	BackendURL        string
 	RateLimitPerMin   int
+	MaxRateLimitIPs   int
 	CacheTTL          time.Duration
 	MaxCacheEntries   int
 	MaxCacheBodyBytes int
@@ -59,9 +60,10 @@ func main() {
 	}
 
 	cacheManager := cache.NewWithMaxEntries(config.CacheTTL, config.MaxCacheEntries)
-	rateLimiter := ratelimit.New(config.RateLimitPerMin)
+	rateLimiter := ratelimit.NewWithMaxIPs(config.RateLimitPerMin, config.MaxRateLimitIPs)
 	metricsCollector := metrics.New()
 	metricsCollector.SetCacheSizeFunc(cacheManager.Size)
+	metricsCollector.SetTrackedIPsFunc(rateLimiter.TrackedIPs, config.MaxRateLimitIPs)
 	metricsCollector.SetConfig(config.BackendURL, config.RateLimitPerMin, config.CacheTTL)
 
 	reverseProxy := proxy.NewWithOptions(
@@ -192,6 +194,7 @@ func main() {
 			"admin_port", config.AdminPort,
 			"backend", config.BackendURL,
 			"rate_limit_per_min", config.RateLimitPerMin,
+			"max_rate_limit_ips", config.MaxRateLimitIPs,
 			"trust_proxy", config.TrustProxyHeaders,
 			"cache_ttl", config.CacheTTL.String(),
 			"max_cache_entries", config.MaxCacheEntries,
@@ -264,6 +267,7 @@ func parseFlags(args []string) (*Config, error) {
 	adminPort := flags.String("admin-port", "", "Optional separate port for UI, /metrics, /metrics.json, /requests.json, and /ready (recommended for production)")
 	backendURL := flags.String("backend", "http://localhost:8081", "Backend URL to proxy to")
 	rateLimitPerMin := flags.Int("rate-limit", 100, "Rate limit per IP per minute")
+	maxRateLimitIPs := flags.Int("max-rate-limit-ips", ratelimit.DefaultMaxIPs, "Maximum number of client IPs tracked by the rate limiter")
 	cacheTTL := flags.Duration("cache-ttl", 5*time.Minute, "Maximum cache TTL for GET responses")
 	maxCacheEntries := flags.Int("max-cache-entries", cache.DefaultMaxEntries, "Maximum number of cached responses")
 	maxCacheBodyBytes := flags.Int("max-cache-body-bytes", proxy.DefaultMaxCacheBodyBytes, "Maximum response body size to cache in bytes")
@@ -276,6 +280,9 @@ func parseFlags(args []string) (*Config, error) {
 	}
 	if *rateLimitPerMin < 1 {
 		return nil, fmt.Errorf("-rate-limit must be at least 1")
+	}
+	if *maxRateLimitIPs < 1 {
+		return nil, fmt.Errorf("-max-rate-limit-ips must be at least 1")
 	}
 	if *cacheTTL <= 0 {
 		return nil, fmt.Errorf("-cache-ttl must be greater than 0")
@@ -308,6 +315,7 @@ func parseFlags(args []string) (*Config, error) {
 		AdminPort:         *adminPort,
 		BackendURL:        *backendURL,
 		RateLimitPerMin:   *rateLimitPerMin,
+		MaxRateLimitIPs:   *maxRateLimitIPs,
 		CacheTTL:          *cacheTTL,
 		MaxCacheEntries:   *maxCacheEntries,
 		MaxCacheBodyBytes: *maxCacheBodyBytes,
