@@ -31,6 +31,7 @@ type Config struct {
 	RateLimitPerMin   int
 	CacheTTL          time.Duration
 	MaxCacheEntries   int
+	MaxCacheBytes     int64
 	MaxCacheBodyBytes int
 	TrustProxyHeaders bool
 	UpstreamTimeout   time.Duration
@@ -58,10 +59,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	cacheManager := cache.NewWithMaxEntries(config.CacheTTL, config.MaxCacheEntries)
+	cacheManager := cache.NewWithLimits(config.CacheTTL, config.MaxCacheEntries, config.MaxCacheBytes)
 	rateLimiter := ratelimit.New(config.RateLimitPerMin)
 	metricsCollector := metrics.New()
 	metricsCollector.SetCacheSizeFunc(cacheManager.Size)
+	metricsCollector.SetCacheBytesFunc(cacheManager.Bytes)
 	metricsCollector.SetConfig(config.BackendURL, config.RateLimitPerMin, config.CacheTTL)
 
 	reverseProxy := proxy.NewWithOptions(
@@ -194,6 +196,7 @@ func main() {
 			"rate_limit_per_min", config.RateLimitPerMin,
 			"trust_proxy", config.TrustProxyHeaders,
 			"cache_ttl", config.CacheTTL.String(),
+			"max_cache_bytes", config.MaxCacheBytes,
 			"max_cache_entries", config.MaxCacheEntries,
 			"max_cache_body_bytes", config.MaxCacheBodyBytes,
 			"log_format", config.LogFormat,
@@ -265,6 +268,7 @@ func parseFlags(args []string) (*Config, error) {
 	backendURL := flags.String("backend", "http://localhost:8081", "Backend URL to proxy to")
 	rateLimitPerMin := flags.Int("rate-limit", 100, "Rate limit per IP per minute")
 	cacheTTL := flags.Duration("cache-ttl", 5*time.Minute, "Maximum cache TTL for GET responses")
+	maxCacheBytes := flags.Int64("max-cache-bytes", cache.DefaultMaxBytes, "Maximum combined cached response body bytes")
 	maxCacheEntries := flags.Int("max-cache-entries", cache.DefaultMaxEntries, "Maximum number of cached responses")
 	maxCacheBodyBytes := flags.Int("max-cache-body-bytes", proxy.DefaultMaxCacheBodyBytes, "Maximum response body size to cache in bytes")
 	trustProxyHeaders := flags.Bool("trust-proxy", false, "Trust X-Forwarded-For and X-Real-IP headers for client IP")
@@ -279,6 +283,9 @@ func parseFlags(args []string) (*Config, error) {
 	}
 	if *cacheTTL <= 0 {
 		return nil, fmt.Errorf("-cache-ttl must be greater than 0")
+	}
+	if *maxCacheBytes < 1 {
+		return nil, fmt.Errorf("-max-cache-bytes must be at least 1")
 	}
 	if *maxCacheEntries < 1 {
 		return nil, fmt.Errorf("-max-cache-entries must be at least 1")
@@ -310,6 +317,7 @@ func parseFlags(args []string) (*Config, error) {
 		RateLimitPerMin:   *rateLimitPerMin,
 		CacheTTL:          *cacheTTL,
 		MaxCacheEntries:   *maxCacheEntries,
+		MaxCacheBytes:     *maxCacheBytes,
 		MaxCacheBodyBytes: *maxCacheBodyBytes,
 		TrustProxyHeaders: *trustProxyHeaders,
 		UpstreamTimeout:   *upstreamTimeout,

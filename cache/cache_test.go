@@ -88,3 +88,62 @@ func TestCacheClearAndConcurrentAccess(t *testing.T) {
 		t.Fatalf("expected empty cache after Clear, got %d", m.Size())
 	}
 }
+
+func TestCacheBodyBudget(t *testing.T) {
+	const mib = 1 << 20
+	m := NewWithLimits(time.Minute, 10, 2*mib)
+	defer m.Close()
+	put := func(key string, n int, ttl time.Duration) { m.SetWithTTL(key, &Response{Body: make([]byte, n)}, ttl) }
+	check := func(count int, bytes int64) {
+		t.Helper()
+		if m.Size() != count || m.Bytes() != bytes {
+			t.Fatalf("got %d entries, %d bytes; want %d, %d", m.Size(), m.Bytes(), count, bytes)
+		}
+	}
+	put("a", mib, time.Minute)
+	put("b", mib, 2*time.Minute)
+	put("c", mib, 3*time.Minute)
+	check(2, 2*mib)
+	if m.Get("a") != nil || m.Get("b") == nil || m.Get("c") == nil {
+		t.Fatal("expected eviction in expiry order")
+	}
+	put("huge", 3*mib, time.Minute)
+	if m.Get("huge") != nil {
+		t.Fatal("oversized response retained")
+	}
+	check(2, 2*mib)
+	put("b", 1, time.Minute)
+	check(2, mib+1)
+	put("d", 2*mib, time.Hour)
+	check(1, 2*mib)
+	m.Delete("d")
+	check(0, 0)
+	put("expire", 3, time.Nanosecond)
+	time.Sleep(time.Millisecond)
+	m.removeExpired()
+	check(0, 0)
+	put("clear", 7, time.Hour)
+	m.Clear()
+	check(0, 0)
+}
+
+func TestConcurrentReplacementAccounting(t *testing.T) {
+	m := NewWithLimits(time.Minute, 20, 128)
+	defer m.Close()
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; n < 50; n++ {
+				m.Set("shared", &Response{Body: []byte("abc")})
+				m.Delete("shared")
+			}
+		}()
+	}
+	wg.Wait()
+	m.Set("shared", &Response{Body: []byte("done")})
+	if m.Size() != 1 || m.Bytes() != 4 {
+		t.Fatalf("count=%d bytes=%d", m.Size(), m.Bytes())
+	}
+}

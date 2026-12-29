@@ -38,6 +38,7 @@ type Collector struct {
 
 	startTime    time.Time
 	cacheSizeFn  func() int
+	cacheBytesFn func() int64
 	configMu     sync.RWMutex
 	backendURL   string
 	rateLimitRPM int
@@ -50,6 +51,12 @@ func New() *Collector {
 		recentRequests: make([]RequestLogEntry, 0, maxRecentRequests),
 		startTime:      time.Now(),
 	}
+}
+
+func (c *Collector) SetCacheBytesFunc(fn func() int64) {
+	c.configMu.Lock()
+	c.cacheBytesFn = fn
+	c.configMu.Unlock()
 }
 
 func (c *Collector) SetCacheSizeFunc(fn func() int) {
@@ -109,6 +116,7 @@ type Snapshot struct {
 	BlockedRequests       int64   `json:"blocked_requests"`
 	ErrorRequests         int64   `json:"error_requests"`
 	CacheHitRate          float64 `json:"cache_hit_rate"`
+	CacheBytes            int64   `json:"cache_bytes"`
 	CacheSize             int     `json:"cache_size"`
 	AverageResponseTimeMs float64 `json:"average_response_time_ms"`
 	P50ResponseTimeMs     float64 `json:"p50_response_time_ms"`
@@ -179,11 +187,16 @@ func (c *Collector) Snapshot() Snapshot {
 
 	c.configMu.RLock()
 	cacheSizeFn := c.cacheSizeFn
+	cacheBytesFn := c.cacheBytesFn
 	backendURL := c.backendURL
 	rateLimitRPM := c.rateLimitRPM
 	cacheTTLSec := c.cacheTTLSec
 	c.configMu.RUnlock()
 
+	var cacheBytes int64
+	if cacheBytesFn != nil {
+		cacheBytes = cacheBytesFn()
+	}
 	cacheSize := 0
 	if cacheSizeFn != nil {
 		cacheSize = cacheSizeFn()
@@ -198,6 +211,7 @@ func (c *Collector) Snapshot() Snapshot {
 		ErrorRequests:         errors,
 		CacheHitRate:          round2(hitRate),
 		CacheSize:             cacheSize,
+		CacheBytes:            cacheBytes,
 		AverageResponseTimeMs: round2(avgMs),
 		P50ResponseTimeMs:     round2(p50Ms),
 		P95ResponseTimeMs:     round2(p95Ms),
@@ -243,6 +257,9 @@ goproxy_error_requests %d
 # HELP goproxy_cache_entries Current number of active cached entries
 # TYPE goproxy_cache_entries gauge
 goproxy_cache_entries %d
+# HELP goproxy_cache_bytes Total retained response body bytes
+# TYPE goproxy_cache_bytes gauge
+goproxy_cache_bytes %d
 
 # HELP goproxy_cache_hit_rate Cache hit rate percentage
 # TYPE goproxy_cache_hit_rate gauge
@@ -291,6 +308,7 @@ goproxy_backend_info{backend="%s"} 1
 		s.BlockedRequests,
 		s.ErrorRequests,
 		s.CacheSize,
+		s.CacheBytes,
 		s.CacheHitRate,
 		s.AverageResponseTimeMs,
 		s.P50ResponseTimeMs,

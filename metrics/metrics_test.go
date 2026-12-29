@@ -7,10 +7,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"goproxy/cache"
 )
 
 func TestSnapshotAndHandlers(t *testing.T) {
 	c := New()
+	c.SetCacheBytesFunc(func() int64 { return 12345 })
 	c.SetCacheSizeFunc(func() int { return 7 })
 	c.SetConfig("http://localhost:8081", 100, 5*time.Minute+125*time.Millisecond)
 
@@ -34,6 +37,9 @@ func TestSnapshotAndHandlers(t *testing.T) {
 	if s.CacheHitRate != 50.0 {
 		t.Fatalf("expected hit rate 50.0, got %v", s.CacheHitRate)
 	}
+	if s.CacheBytes != 12345 {
+		t.Fatalf("wrong byte gauge: %d", s.CacheBytes)
+	}
 	if s.CacheSize != 7 {
 		t.Fatalf("expected cache size 7, got %d", s.CacheSize)
 	}
@@ -50,6 +56,9 @@ func TestSnapshotAndHandlers(t *testing.T) {
 	body := rr.Body.String()
 	if !strings.Contains(body, "# TYPE goproxy_uptime_seconds gauge") {
 		t.Fatalf("expected goproxy_uptime_seconds to be gauge, got:\n%s", body)
+	}
+	if !strings.Contains(body, "goproxy_cache_bytes 12345") {
+		t.Fatal("missing byte gauge")
 	}
 	if !strings.Contains(body, "goproxy_cache_entries 7") {
 		t.Fatalf("expected goproxy_cache_entries 7 in metrics:\n%s", body)
@@ -74,7 +83,7 @@ func TestSnapshotAndHandlers(t *testing.T) {
 	if err := json.Unmarshal(rrJSON.Body.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid JSON metrics: %v", err)
 	}
-	if parsed.CacheSize != 7 || parsed.BackendURL != "http://localhost:8081" ||
+	if parsed.CacheBytes != 12345 || parsed.CacheSize != 7 || parsed.BackendURL != "http://localhost:8081" ||
 		parsed.RateLimitPerMin != 100 || parsed.CacheTTLSeconds != 300.125 {
 		t.Fatalf("unexpected JSON snapshot: %+v", parsed)
 	}
@@ -109,5 +118,19 @@ func TestRecentRequestsRingBuffer(t *testing.T) {
 	}
 	if list[0].Bytes != 50 || list[len(list)-1].Bytes != 249 {
 		t.Fatalf("ring buffer order mismatch: first=%d last=%d", list[0].Bytes, list[len(list)-1].Bytes)
+	}
+}
+
+func TestSnapshotAfterByteEviction(t *testing.T) {
+	m := cache.NewWithLimits(time.Hour, 10, 7)
+	defer m.Close()
+	c := New()
+	c.SetCacheSizeFunc(m.Size)
+	c.SetCacheBytesFunc(m.Bytes)
+	m.SetWithTTL("first", &cache.Response{Body: []byte("abc")}, time.Minute)
+	m.Set("second", &cache.Response{Body: []byte("defg")})
+	m.Set("third", &cache.Response{Body: []byte("hi")})
+	if s := c.Snapshot(); s.CacheSize != 2 || s.CacheBytes != 6 {
+		t.Fatalf("got %d entries and %d bytes, want 2 and 6", s.CacheSize, s.CacheBytes)
 	}
 }
