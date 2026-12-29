@@ -695,3 +695,47 @@ func TestProxyUpgradeRequest(t *testing.T) {
 		t.Fatalf("upgrade must not replace the cached response, got %q %q", status, body)
 	}
 }
+
+func TestCacheKeyIncludesRequestHost(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "host=%s", r.Header.Get("X-Forwarded-Host"))
+	}))
+	defer backend.Close()
+
+	cm := cache.New(time.Minute)
+	defer cm.Close()
+	rl := ratelimit.New(100)
+	defer rl.Close()
+	mc := metrics.New()
+	rp := New(backend.URL, cm, rl, mc)
+
+	get := func(host string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)
+		w := httptest.NewRecorder()
+		rp.HandleRequest(w, r)
+		return w
+	}
+
+	if w := get("a.example.com"); w.Header().Get("X-Cache") != "MISS" || w.Body.String() != "host=a.example.com" {
+		t.Fatalf("first host: X-Cache=%q body=%q, want MISS host=a.example.com", w.Header().Get("X-Cache"), w.Body.String())
+	}
+	// Same path, different Host: must not be served the first host's entry.
+	if w := get("b.example.com"); w.Header().Get("X-Cache") != "MISS" || w.Body.String() != "host=b.example.com" {
+		t.Fatalf("second host: X-Cache=%q body=%q, want MISS host=b.example.com", w.Header().Get("X-Cache"), w.Body.String())
+	}
+	// Case and port do not make a new virtual host.
+	if w := get("A.Example.COM:8080"); w.Header().Get("X-Cache") != "HIT" || w.Body.String() != "host=a.example.com" {
+		t.Fatalf("same host other case/port: X-Cache=%q body=%q, want HIT host=a.example.com", w.Header().Get("X-Cache"), w.Body.String())
+	}
+
+	// The request log names the client's host, not the backend's.
+	rec := httptest.NewRecorder()
+	mc.HandleRecentRequests(rec, httptest.NewRequest(http.MethodGet, "/recent", nil))
+	var entries []metrics.RequestLogEntry
+	if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil {
+		t.Fatalf("decode request log: %v", err)
+	}
+	if len(entries) != 3 || entries[0].Host != "a.example.com" || entries[1].Host != "b.example.com" {
+		t.Fatalf("request log hosts = %+v, want a.example.com then b.example.com", entries)
+	}
+}
