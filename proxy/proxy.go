@@ -117,7 +117,20 @@ func NewWithOptions(backendURL string, cacheManager *cache.Manager, rateLimiter 
 			} else {
 				req.Header.Set("X-Forwarded-Proto", "http")
 			}
-			req.Host = backend.Host
+			if !opts.TrustProxyHeaders {
+			// Do not let clients spoof their address via forwarding headers:
+			// drop client-supplied values and report only the peer address.
+			// ReverseProxy appends the peer as the sole X-Forwarded-For
+			// entry after Director returns.
+			clientIP := rp.getClientIP(req)
+			req.Header.Del("X-Forwarded-For")
+			req.Header.Del("X-Real-IP")
+			req.Header.Del("Forwarded")
+			if clientIP != "" {
+				req.Header.Set("X-Real-IP", clientIP)
+			}
+		}
+		req.Host = backend.Host
 		},
 		ModifyResponse: rp.modifyResponse,
 		ErrorHandler:   rp.errorHandler,

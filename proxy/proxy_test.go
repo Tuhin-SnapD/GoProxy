@@ -20,6 +20,53 @@ import (
 	"goproxy/ratelimit"
 )
 
+func TestForwardingHeadersTrustProxy(t *testing.T) {
+	tests := []struct {
+		name          string
+		trust         bool
+		wantXFF       string
+		wantXRI       string
+		wantForwarded string
+	}{
+		{name: "trust off strips client-supplied headers", trust: false, wantXFF: "198.51.100.7", wantXRI: "198.51.100.7", wantForwarded: ""},
+		{name: "trust on preserves forwarding headers", trust: true, wantXFF: "6.6.6.6, 198.51.100.7", wantXRI: "6.6.6.6", wantForwarded: "for=6.6.6.6"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got http.Header
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Clone()
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer backend.Close()
+			cm := cache.New(time.Minute)
+			defer cm.Close()
+			rl := ratelimit.New(100)
+			defer rl.Close()
+			rp := NewWithOptions(backend.URL, cm, rl, metrics.New(), Options{TrustProxyHeaders: tt.trust})
+			req := httptest.NewRequest(http.MethodGet, "http://proxy.local/forwarding", nil)
+			req.RemoteAddr = "198.51.100.7:4321"
+			req.Header.Set("X-Forwarded-For", "6.6.6.6")
+			req.Header.Set("X-Real-IP", "6.6.6.6")
+			req.Header.Set("Forwarded", "for=6.6.6.6")
+			rec := httptest.NewRecorder()
+			rp.HandleRequest(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected status 200, got %d", rec.Code)
+			}
+			if got.Get("X-Forwarded-For") != tt.wantXFF {
+				t.Errorf("X-Forwarded-For = %q, want %q", got.Get("X-Forwarded-For"), tt.wantXFF)
+			}
+			if got.Get("X-Real-IP") != tt.wantXRI {
+				t.Errorf("X-Real-IP = %q, want %q", got.Get("X-Real-IP"), tt.wantXRI)
+			}
+			if got.Get("Forwarded") != tt.wantForwarded {
+				t.Errorf("Forwarded = %q, want %q", got.Get("Forwarded"), tt.wantForwarded)
+			}
+		})
+	}
+}
+
 func TestProxyCachingHeadersAndBypass(t *testing.T) {
 	var hits int64
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

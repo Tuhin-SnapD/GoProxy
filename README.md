@@ -29,7 +29,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 
 ### Protection & Security
 - Sliding-window per-IP rate limiting with `Retry-After` headers on `429 Too Many Requests`.
-- Safe client IP extraction: ignores `X-Forwarded-For` and `X-Real-IP` unless **`-trust-proxy`** is explicitly enabled (prevents header-spoofing bypass).
+- Safe client IP extraction: with `-trust-proxy` off (default), client-supplied `X-Forwarded-For`, `X-Real-IP`, and `Forwarded` headers are stripped before forwarding, `X-Real-IP` is set to the peer address, and the backend sees the peer as the sole `X-Forwarded-For` entry. With `-trust-proxy` on, forwarding headers are preserved (and the leftmost `X-Forwarded-For` entry is used for client-IP extraction), so only enable it behind a trusted proxy that sanitizes those headers.
 - Fixes `X-Forwarded-Host` (reads `req.Host`) and sets `X-Forwarded-Proto`.
 - Slowloris/header limits (`ReadHeaderTimeout: 10s`, `MaxHeaderBytes: 1 MiB`) and graceful shutdown via `server.Shutdown`.
 - Distinguishes upstream errors cleanly (`502 Bad Gateway`, `504 Gateway Timeout`) without leaking internal error details.
