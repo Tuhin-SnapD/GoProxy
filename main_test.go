@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"reflect"
@@ -29,6 +32,9 @@ func TestParseFlagsValidation(t *testing.T) {
 		{name: "max cache body bytes negative", args: []string{"-max-cache-body-bytes", "-1"}, wantErrFor: "-max-cache-body-bytes"},
 		{name: "upstream timeout zero", args: []string{"-upstream-timeout", "0s"}, wantErrFor: "-upstream-timeout"},
 		{name: "upstream timeout negative", args: []string{"-upstream-timeout", "-1s"}, wantErrFor: "-upstream-timeout"},
+		{name: "read timeout negative", args: []string{"-read-timeout", "-1s"}, wantErrFor: "-read-timeout"},
+		{name: "write timeout negative", args: []string{"-write-timeout", "-1s"}, wantErrFor: "-write-timeout"},
+		{name: "idle timeout negative", args: []string{"-idle-timeout", "-1s"}, wantErrFor: "-idle-timeout"},
 		{name: "port non-numeric", args: []string{"-port", "http"}, wantErrFor: "-port"},
 		{name: "port below range", args: []string{"-port", "0"}, wantErrFor: "-port"},
 		{name: "port above range", args: []string{"-port", "65536"}, wantErrFor: "-port"},
@@ -70,6 +76,9 @@ func TestParseFlagsConfig(t *testing.T) {
 		"-max-cache-body-bytes", "2048",
 		"-trust-proxy=true",
 		"-upstream-timeout", "3s",
+		"-read-timeout", "0",
+		"-write-timeout", "7s",
+		"-idle-timeout", "9s",
 		"-log-format", "text",
 	})
 	if err != nil {
@@ -87,6 +96,9 @@ func TestParseFlagsConfig(t *testing.T) {
 		MaxCacheBodyBytes: 2048,
 		TrustProxyHeaders: true,
 		UpstreamTimeout:   3 * time.Second,
+		ReadTimeout:       0,
+		WriteTimeout:      7 * time.Second,
+		IdleTimeout:       9 * time.Second,
 		LogFormat:         "text",
 	}
 	if !reflect.DeepEqual(config, want) {
@@ -127,5 +139,88 @@ func TestFlagExitCode(t *testing.T) {
 				t.Fatalf("%s: exit %d, want %d and %q, got %s", tt.arg, got, tt.wantCode, tt.wantText, out)
 			}
 		})
+	}
+}
+
+// A flushed response does not renew net/http's write deadline.
+func TestStreamingWriteTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		want    string
+		wantErr bool
+	}{
+		{"deadline truncates", 100 * time.Millisecond, "first\n", true},
+		{"disabled completes", 0, "first\nsecond\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "first\n")
+				w.(http.Flusher).Flush()
+				time.Sleep(300 * time.Millisecond)
+				_, _ = io.WriteString(w, "second\n")
+			})
+			server := httptest.NewUnstartedServer(handler)
+			server.Config = newHTTPServer("", handler, serverTimeouts{Write: tc.timeout})
+			server.Start()
+			defer server.Close()
+			client := server.Client()
+			client.Timeout = 3 * time.Second
+			res, err := client.Get(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			if string(body) != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("body = %q, error = %v; want %q, error=%v", body, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestHTTPServerTimeoutDefaults(t *testing.T) {
+	cfg, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newHTTPServer(":8080", http.NotFoundHandler(), serverTimeouts{Read: cfg.ReadTimeout, Write: cfg.WriteTimeout, Idle: cfg.IdleTimeout})
+	if srv.ReadTimeout != 30*time.Second || srv.WriteTimeout != 30*time.Second || srv.IdleTimeout != 60*time.Second || srv.ReadHeaderTimeout != 10*time.Second {
+		t.Fatalf("unexpected defaults: read=%v write=%v idle=%v header=%v", srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout, srv.ReadHeaderTimeout)
+	}
+	cfg, err = parseFlags([]string{"-read-timeout=0", "-write-timeout=0", "-idle-timeout=0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv = newHTTPServer(":8080", http.NotFoundHandler(), serverTimeouts{Read: cfg.ReadTimeout, Write: cfg.WriteTimeout, Idle: cfg.IdleTimeout})
+	if srv.ReadTimeout != 0 || srv.WriteTimeout != 0 || srv.IdleTimeout != 0 || srv.ReadHeaderTimeout != 10*time.Second {
+		t.Fatalf("unexpected zero timeouts: read=%v write=%v idle=%v header=%v", srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout, srv.ReadHeaderTimeout)
+	}
+}
+
+func TestStreamingEventsWithWriteTimeoutDisabled(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 10; i++ {
+			_, _ = io.WriteString(w, "data: event\n\n")
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	server := httptest.NewUnstartedServer(handler)
+	server.Config = newHTTPServer("", handler, serverTimeouts{})
+	server.Start()
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 3 * time.Second
+	res, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil || string(body) != strings.Repeat("data: event\n\n", 10) {
+		t.Fatalf("stream = %q, error = %v", body, err)
 	}
 }

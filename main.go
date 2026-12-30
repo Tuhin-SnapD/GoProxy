@@ -35,6 +35,9 @@ type Config struct {
 	MaxCacheBodyBytes int
 	TrustProxyHeaders bool
 	UpstreamTimeout   time.Duration
+	ReadTimeout       time.Duration
+	WriteTimeout      time.Duration
+	IdleTimeout       time.Duration
 	LogFormat         string
 }
 
@@ -166,6 +169,7 @@ func main() {
 	proxyMux.Handle("/proxy/", http.StripPrefix("/proxy", http.HandlerFunc(reverseProxy.HandleRequest)))
 	proxyMux.Handle("/health", healthHandler)
 
+	timeouts := serverTimeouts{Read: config.ReadTimeout, Write: config.WriteTimeout, Idle: config.IdleTimeout}
 	var adminServer *http.Server
 	if config.AdminPort != "" && config.AdminPort != config.Port {
 		adminMux := http.NewServeMux()
@@ -175,7 +179,7 @@ func main() {
 		adminMux.Handle("/health", healthHandler)
 		mountAdminRoutes(adminMux)
 
-		adminServer = newHTTPServer(":"+config.AdminPort, adminMux)
+		adminServer = newHTTPServer(":"+config.AdminPort, adminMux, timeouts)
 		go func() {
 			logger.Info("starting goproxy admin server", "port", config.AdminPort)
 			if err := adminServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -187,7 +191,7 @@ func main() {
 		mountAdminRoutes(proxyMux)
 	}
 
-	proxyServer := newHTTPServer(":"+config.Port, proxyMux)
+	proxyServer := newHTTPServer(":"+config.Port, proxyMux, timeouts)
 	go func() {
 		logger.Info("starting goproxy server",
 			"port", config.Port,
@@ -229,14 +233,18 @@ func main() {
 	logger.Info("server stopped")
 }
 
-func newHTTPServer(addr string, handler http.Handler) *http.Server {
+type serverTimeouts struct {
+	Read, Write, Idle time.Duration
+}
+
+func newHTTPServer(addr string, handler http.Handler, timeouts serverTimeouts) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadTimeout:       timeouts.Read,
+		WriteTimeout:      timeouts.Write,
+		IdleTimeout:       timeouts.Idle,
 		MaxHeaderBytes:    1 << 20, // 1 MiB
 	}
 }
@@ -273,6 +281,9 @@ func parseFlags(args []string) (*Config, error) {
 	maxCacheBodyBytes := flags.Int("max-cache-body-bytes", proxy.DefaultMaxCacheBodyBytes, "Maximum response body size to cache in bytes")
 	trustProxyHeaders := flags.Bool("trust-proxy", false, "Trust X-Forwarded-For and X-Real-IP headers for client IP")
 	upstreamTimeout := flags.Duration("upstream-timeout", proxy.DefaultUpstreamTimeout, "Timeout waiting for backend response headers")
+	readTimeout := flags.Duration("read-timeout", 30*time.Second, "Timeout for reading the entire request (0 disables)")
+	writeTimeout := flags.Duration("write-timeout", 30*time.Second, "Timeout for writing the response (0 disables; use for streaming)")
+	idleTimeout := flags.Duration("idle-timeout", 60*time.Second, "Keep-alive idle timeout (0 uses read timeout)")
 	logFormat := flags.String("log-format", "json", "Structured log format: json or text")
 
 	if err := flags.Parse(args); err != nil {
@@ -295,6 +306,14 @@ func parseFlags(args []string) (*Config, error) {
 	}
 	if *upstreamTimeout <= 0 {
 		return nil, fmt.Errorf("-upstream-timeout must be greater than 0")
+	}
+	for _, timeout := range []struct {
+		name  string
+		value time.Duration
+	}{{"read-timeout", *readTimeout}, {"write-timeout", *writeTimeout}, {"idle-timeout", *idleTimeout}} {
+		if timeout.value < 0 {
+			return nil, fmt.Errorf("-%s must not be negative", timeout.name)
+		}
 	}
 	portNumber, err := parsePortFlag("port", *port)
 	if err != nil {
@@ -321,6 +340,9 @@ func parseFlags(args []string) (*Config, error) {
 		MaxCacheBodyBytes: *maxCacheBodyBytes,
 		TrustProxyHeaders: *trustProxyHeaders,
 		UpstreamTimeout:   *upstreamTimeout,
+		ReadTimeout:       *readTimeout,
+		WriteTimeout:      *writeTimeout,
+		IdleTimeout:       *idleTimeout,
 		LogFormat:         *logFormat,
 	}, nil
 }

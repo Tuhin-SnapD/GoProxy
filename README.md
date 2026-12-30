@@ -102,6 +102,9 @@ go build -tags testserver -o test_server test_server.go
 | `-max-cache-entries` | `int` | `10000` | Maximum number of cached entries before eviction |
 | `-max-cache-body-bytes` | `int` | `5242880` (5 MiB) | Maximum response body size buffered for caching |
 | `-trust-proxy` | `bool` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` headers for client IP |
+| `-read-timeout` | `duration` | `30s` | Time limit for reading the entire request; `0` disables it. Header reading remains limited to 10s |
+| `-write-timeout` | `duration` | `30s` | Time limit for writing a response; `0` disables it for streaming |
+| `-idle-timeout` | `duration` | `60s` | Time limit for idle keep-alive connections; `0` uses the read timeout |
 | `-upstream-timeout` | `duration` | `30s` | Timeout waiting for backend response headers |
 | `-log-format` | `string` | `"json"` | Structured log format (`json` or `text`) |
 
@@ -178,7 +181,7 @@ curl -s http://localhost:8080/metrics.json
 - **Single upstream backend:** no routing rules, load balancing, or circuit breaker.
 - **Rate-limiter IP cap:** At `-max-rate-limit-ips`, the limiter evicts inactive IPs first, then the least recently active IP if needed. Eviction resets that IP's counter. Compare `rate_limit_tracked_ips` with `rate_limit_max_ips` in `/metrics.json` to see how close the limiter is to the cap.
 - **Cache key is the URL plus `Vary` only:** `Range` requests are answered from the cached full body (issue #9).
-- **Fixed server timeouts:** read and write timeouts are 30s, so a response that streams for longer is cut mid-flight (issue #14).
+- Streaming responses that may last longer than 30s need a larger `-write-timeout` or `-write-timeout=0`. The write timeout is an overall deadline, not a period of inactivity; flushing does not reset it. The setting applies to both proxy and admin listeners.
 - **Entry-count cache limit:** memory is bounded by `-max-cache-entries`, not by bytes (issue #13).
 
 ---
