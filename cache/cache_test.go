@@ -11,11 +11,18 @@ func TestCacheSetGetAndExpiry(t *testing.T) {
 	m := New(80 * time.Millisecond)
 	defer m.Close()
 
-	m.Set("/hello", &Response{
-		StatusCode: 200,
-		Headers:    map[string][]string{"content-type": {"text/plain"}},
-		Body:       []byte("world"),
-	})
+	input := &Response{
+		StatusCode:  200,
+		Headers:     map[string][]string{"content-type": {"text/plain"}},
+		Body:        []byte("world"),
+		VaryHeaders: []string{"Accept-Encoding"},
+	}
+	m.Set("/hello", input)
+
+	// Mutating the caller's input after Set must not affect the cached entry.
+	input.Body[0] = 'X'
+	input.Headers["content-type"][0] = "mutated"
+	input.VaryHeaders[0] = "mutated"
 
 	got := m.Get("/hello")
 	if got == nil {
@@ -27,16 +34,19 @@ func TestCacheSetGetAndExpiry(t *testing.T) {
 	if got.Headers["Content-Type"][0] != "text/plain" {
 		t.Fatalf("expected canonicalized Content-Type header, got %v", got.Headers)
 	}
+	if len(got.VaryHeaders) != 1 || got.VaryHeaders[0] != "Accept-Encoding" {
+		t.Fatalf("expected VaryHeaders [Accept-Encoding], got %v", got.VaryHeaders)
+	}
 
-	// Mutating returned response must not affect cached copy
-	got.Body[0] = 'X'
-	got.Headers["Content-Type"][0] = "mutated"
+	// Capacity-clipped slices ensure append cannot overwrite cached backing storage.
+	_ = append(got.Body, '!')
+	_ = append(got.VaryHeaders, "Accept")
 	got2 := m.Get("/hello")
 	if string(got2.Body) != "world" {
-		t.Fatalf("cache body was mutated: %q", string(got2.Body))
+		t.Fatalf("cache body changed after append: %q", string(got2.Body))
 	}
-	if got2.Headers["Content-Type"][0] != "text/plain" {
-		t.Fatalf("cache header was mutated: %v", got2.Headers)
+	if len(got2.VaryHeaders) != 1 || got2.VaryHeaders[0] != "Accept-Encoding" {
+		t.Fatalf("cache VaryHeaders changed after append: %v", got2.VaryHeaders)
 	}
 
 	time.Sleep(100 * time.Millisecond)
@@ -46,6 +56,64 @@ func TestCacheSetGetAndExpiry(t *testing.T) {
 	if m.Size() != 0 {
 		t.Fatalf("expected size 0 after expiry, got %d", m.Size())
 	}
+}
+
+func TestCacheGetZeroCopyAllocs(t *testing.T) {
+	m := New(time.Minute)
+	defer m.Close()
+
+	payload := make([]byte, 1<<20) // 1 MiB
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	m.Set("/big", &Response{
+		StatusCode:  200,
+		Headers:     map[string][]string{"Content-Type": {"application/octet-stream"}},
+		Body:        payload,
+		VaryHeaders: []string{"Accept-Encoding"},
+	})
+
+	allocs := testing.AllocsPerRun(100, func() {
+		got := m.Get("/big")
+		if got == nil || len(got.Body) != len(payload) {
+			t.Fatal("unexpected cache miss or truncated body")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Get() allocated %.1f times per hit for a 1 MiB body, want 0", allocs)
+	}
+}
+
+func TestCacheConcurrentGetSetSameKey(t *testing.T) {
+	m := New(time.Minute)
+	defer m.Close()
+
+	m.Set("/shared", &Response{
+		StatusCode: 200,
+		Headers:    map[string][]string{"Content-Type": {"text/plain"}},
+		Body:       []byte("initial"),
+	})
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if i%4 == 0 {
+					m.Set("/shared", &Response{
+						StatusCode: 200,
+						Headers:    map[string][]string{"Content-Type": {"text/plain"}, "X-Gen": {fmt.Sprintf("%d-%d", id, i)}},
+						Body:       []byte(fmt.Sprintf("body-%d-%d", id, i)),
+					})
+				} else if got := m.Get("/shared"); got != nil {
+					_ = len(got.Body)
+					_ = got.Headers["Content-Type"]
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }
 
 func TestCacheMaxEntriesEviction(t *testing.T) {

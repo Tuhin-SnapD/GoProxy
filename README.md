@@ -22,7 +22,7 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 - A request with a **`Cookie`** header is answered from the cache, and its response stored, only when the response has `Cache-Control: public` or `s-maxage`.
 - Full **`Vary`** header support (separate cache entries per canonicalized header combination; `Vary: *` is never cached).
 - Conditional **`ETag` / `If-None-Match`** handling returning `304 Not Modified` on cache hits (including weak `W/` tags).
-- Deep-copies cached headers and bodies to prevent concurrent mutation races.
+- Deep-copies responses on cache write and serves immutable entries on cache hits without copying the body.
 - Strips RFC 9110 hop-by-hop headers when replaying cached responses.
 - Bounds memory with **`-max-cache-entries`** (expired-first eviction) and **`-max-cache-body-bytes`** (streams oversized responses without buffering them).
 - Emits **`X-Cache`** (`HIT`, `MISS`, or `BYPASS`) and **`Age`** headers.

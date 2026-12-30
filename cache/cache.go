@@ -8,6 +8,11 @@ import (
 
 const DefaultMaxEntries = 10000
 
+// Response represents a cached HTTP response.
+//
+// Stored responses are immutable once inserted by Set or SetWithTTL.
+// Callers receiving a *Response from Get share the stored value and must
+// treat it and all referenced fields (Headers, Body, VaryHeaders) as read-only.
 type Response struct {
 	StatusCode  int
 	Headers     map[string][]string
@@ -56,6 +61,7 @@ func cloneResponse(r *Response) *Response {
 	if r.Body != nil {
 		bodyCopy = make([]byte, len(r.Body))
 		copy(bodyCopy, r.Body)
+		bodyCopy = bodyCopy[:len(r.Body):len(r.Body)]
 	}
 	var headersCopy map[string][]string
 	if r.Headers != nil {
@@ -63,6 +69,7 @@ func cloneResponse(r *Response) *Response {
 		for k, vals := range r.Headers {
 			vc := make([]string, len(vals))
 			copy(vc, vals)
+			vc = vc[:len(vals):len(vals)]
 			headersCopy[http.CanonicalHeaderKey(k)] = vc
 		}
 	}
@@ -70,6 +77,7 @@ func cloneResponse(r *Response) *Response {
 	if r.VaryHeaders != nil {
 		varyCopy = make([]string, len(r.VaryHeaders))
 		copy(varyCopy, r.VaryHeaders)
+		varyCopy = varyCopy[:len(r.VaryHeaders):len(r.VaryHeaders)]
 	}
 	return &Response{
 		StatusCode:  r.StatusCode,
@@ -174,6 +182,12 @@ func (m *Manager) evictLocked(now time.Time) {
 	}
 }
 
+// Get returns the cached response for key, or nil if missing or expired.
+//
+// The returned *Response is shared directly with the cache without copying and
+// must be treated as read-only: callers must not mutate it or its Headers,
+// Body, or VaryHeaders fields. Set and SetWithTTL defensively copy inputs on
+// write so stored entries remain immutable.
 func (m *Manager) Get(key string) *Response {
 	value, ok := m.cache.Load(key)
 	if !ok {
@@ -184,7 +198,7 @@ func (m *Manager) Get(key string) *Response {
 		m.Delete(key)
 		return nil
 	}
-	return cloneResponse(response)
+	return response
 }
 
 func (m *Manager) Delete(key string) {
