@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -9,20 +11,115 @@ import (
 
 const DefaultMaxEntries = 10000
 
-// Response represents a cached HTTP response.
-//
-// Stored responses are immutable once inserted by Set or SetWithTTL.
-// Callers receiving a *Response from Get share the stored value and must
-// treat it and all referenced fields (Headers, Body, VaryHeaders) as read-only.
-type Response struct {
+// ResponseInput specifies the fields used to construct an immutable Response.
+type ResponseInput struct {
 	StatusCode  int
-	Headers     map[string][]string
+	Headers     http.Header
 	Body        []byte
 	ETag        string
 	VaryHeaders []string
 	CreatedAt   time.Time
-	ExpiresAt   time.Time
 }
+
+// Response is an immutable cached HTTP response.
+//
+// Construct a Response with NewResponse. Stored responses are shared directly
+// across concurrent Get callers without copying the body; all fields are
+// unexported and exposed only through read-only accessors so callers cannot
+// mutate cached state.
+type Response struct {
+	statusCode  int
+	headers     http.Header
+	body        []byte
+	etag        string
+	varyHeaders []string
+	createdAt   time.Time
+	expiresAt   time.Time
+}
+
+// NewResponse returns an immutable Response containing defensive copies of
+// in.Headers, in.Body, and in.VaryHeaders.
+func NewResponse(in ResponseInput) *Response {
+	var bodyCopy []byte
+	if in.Body != nil {
+		bodyCopy = make([]byte, len(in.Body))
+		copy(bodyCopy, in.Body)
+		bodyCopy = bodyCopy[:len(in.Body):len(in.Body)]
+	}
+	var headersCopy http.Header
+	if in.Headers != nil {
+		headersCopy = make(http.Header, len(in.Headers))
+		for k, vals := range in.Headers {
+			vc := make([]string, len(vals))
+			copy(vc, vals)
+			vc = vc[:len(vals):len(vals)]
+			headersCopy[http.CanonicalHeaderKey(k)] = vc
+		}
+	}
+	var varyCopy []string
+	if in.VaryHeaders != nil {
+		varyCopy = make([]string, len(in.VaryHeaders))
+		copy(varyCopy, in.VaryHeaders)
+		varyCopy = varyCopy[:len(in.VaryHeaders):len(in.VaryHeaders)]
+	}
+	return &Response{
+		statusCode:  in.StatusCode,
+		headers:     headersCopy,
+		body:        bodyCopy,
+		etag:        in.ETag,
+		varyHeaders: varyCopy,
+		createdAt:   in.CreatedAt,
+	}
+}
+
+// StatusCode returns the cached HTTP status code.
+func (r *Response) StatusCode() int { return r.statusCode }
+
+// ETag returns the cached ETag value, if any.
+func (r *Response) ETag() string { return r.etag }
+
+// CreatedAt returns the time when the response was cached.
+func (r *Response) CreatedAt() time.Time { return r.createdAt }
+
+// ExpiresAt returns the time when the cached response expires.
+func (r *Response) ExpiresAt() time.Time { return r.expiresAt }
+
+// Header returns the first value associated with the given header key
+// (case-insensitive, matching http.Header.Get).
+func (r *Response) Header(key string) string { return r.headers.Get(key) }
+
+// HeaderValues returns a copy of all values associated with the given header key.
+func (r *Response) HeaderValues(key string) []string {
+	vals := r.headers.Values(key)
+	if len(vals) == 0 {
+		return nil
+	}
+	return slices.Clone(vals)
+}
+
+// CopyHeaders copies all cached headers into dst, replacing any existing
+// values for those keys.
+func (r *Response) CopyHeaders(dst http.Header) {
+	if dst == nil {
+		return
+	}
+	for k, vals := range r.headers {
+		dst[k] = slices.Clone(vals)
+	}
+}
+
+// VaryHeaders returns a copy of the cached Vary header names.
+func (r *Response) VaryHeaders() []string { return slices.Clone(r.varyHeaders) }
+
+// BodyLen returns the length of the cached response body in bytes.
+func (r *Response) BodyLen() int { return len(r.body) }
+
+// WriteBody writes the cached response body to w without copying it.
+func (r *Response) WriteBody(w io.Writer) (int, error) { return w.Write(r.body) }
+
+// BodyReader returns a read-only reader over the cached response body without
+// copying the underlying bytes.
+func (r *Response) BodyReader() *bytes.Reader { return bytes.NewReader(r.body) }
 
 // Header names are immutable. Only writers under countMu touch the set of keys.
 type varyGroup struct {
@@ -60,43 +157,6 @@ func NewWithMaxEntries(ttl time.Duration, maxEntries int) *Manager {
 	go manager.cleanup()
 
 	return manager
-}
-
-func cloneResponse(r *Response) *Response {
-	if r == nil {
-		return nil
-	}
-	var bodyCopy []byte
-	if r.Body != nil {
-		bodyCopy = make([]byte, len(r.Body))
-		copy(bodyCopy, r.Body)
-		bodyCopy = bodyCopy[:len(r.Body):len(r.Body)]
-	}
-	var headersCopy map[string][]string
-	if r.Headers != nil {
-		headersCopy = make(map[string][]string, len(r.Headers))
-		for k, vals := range r.Headers {
-			vc := make([]string, len(vals))
-			copy(vc, vals)
-			vc = vc[:len(vals):len(vals)]
-			headersCopy[http.CanonicalHeaderKey(k)] = vc
-		}
-	}
-	var varyCopy []string
-	if r.VaryHeaders != nil {
-		varyCopy = make([]string, len(r.VaryHeaders))
-		copy(varyCopy, r.VaryHeaders)
-		varyCopy = varyCopy[:len(r.VaryHeaders):len(r.VaryHeaders)]
-	}
-	return &Response{
-		StatusCode:  r.StatusCode,
-		Headers:     headersCopy,
-		Body:        bodyCopy,
-		ETag:        r.ETag,
-		VaryHeaders: varyCopy,
-		CreatedAt:   r.CreatedAt,
-		ExpiresAt:   r.ExpiresAt,
-	}
 }
 
 func (m *Manager) TTL() time.Duration {
@@ -153,11 +213,11 @@ func (m *Manager) store(key string, response *Response, ttl time.Duration, baseK
 		return
 	}
 	now := time.Now()
-	entry := cloneResponse(response)
-	if entry.CreatedAt.IsZero() {
-		entry.CreatedAt = now
+	entry := *response
+	if entry.createdAt.IsZero() {
+		entry.createdAt = now
 	}
-	entry.ExpiresAt = now.Add(ttl)
+	entry.expiresAt = now.Add(ttl)
 
 	m.countMu.Lock()
 	defer m.countMu.Unlock()
@@ -165,10 +225,10 @@ func (m *Manager) store(key string, response *Response, ttl time.Duration, baseK
 	if baseKey != nil {
 		base = *baseKey
 		// Concurrent misses can store a plain response before a variant.
-		if key != base && len(entry.VaryHeaders) > 0 {
+		if key != base && len(entry.varyHeaders) > 0 {
 			m.deleteLocked(base)
 		}
-		m.setVaryLocked(base, entry.VaryHeaders)
+		m.setVaryLocked(base, entry.varyHeaders)
 	}
 	if previous, ok := m.varyBase[key]; ok && previous != base {
 		m.deleteLocked(key)
@@ -184,7 +244,7 @@ func (m *Manager) store(key string, response *Response, ttl time.Duration, baseK
 		}
 		m.count++
 	}
-	m.cache.Store(key, entry)
+	m.cache.Store(key, &entry)
 }
 
 // evictLocked removes expired entries first, and if still full evicts the soonest-to-expire entry.
@@ -195,13 +255,13 @@ func (m *Manager) evictLocked(now time.Time) {
 
 	m.cache.Range(func(key, value interface{}) bool {
 		resp := value.(*Response)
-		if now.After(resp.ExpiresAt) {
+		if now.After(resp.expiresAt) {
 			m.deleteLocked(key.(string))
 			return true
 		}
-		if oldestExpiry.IsZero() || resp.ExpiresAt.Before(oldestExpiry) {
+		if oldestExpiry.IsZero() || resp.expiresAt.Before(oldestExpiry) {
 			oldestKey = key.(string)
-			oldestExpiry = resp.ExpiresAt
+			oldestExpiry = resp.expiresAt
 		}
 		return true
 	})
@@ -213,17 +273,15 @@ func (m *Manager) evictLocked(now time.Time) {
 
 // Get returns the cached response for key, or nil if missing or expired.
 //
-// The returned *Response is shared directly with the cache without copying and
-// must be treated as read-only: callers must not mutate it or its Headers,
-// Body, or VaryHeaders fields. Set and SetWithTTL defensively copy inputs on
-// write so stored entries remain immutable.
+// The returned *Response is shared directly with the cache without copying the
+// body; its fields are unexported and only readable through accessor methods.
 func (m *Manager) Get(key string) *Response {
 	value, ok := m.cache.Load(key)
 	if !ok {
 		return nil
 	}
 	response := value.(*Response)
-	if time.Now().After(response.ExpiresAt) {
+	if time.Now().After(response.expiresAt) {
 		m.countMu.Lock()
 		if current, _ := m.cache.Load(key); current == response {
 			m.deleteLocked(key)
@@ -276,7 +334,7 @@ func (m *Manager) Size() int {
 	now := time.Now()
 	m.cache.Range(func(_, value interface{}) bool {
 		resp := value.(*Response)
-		if !now.After(resp.ExpiresAt) {
+		if !now.After(resp.expiresAt) {
 			count++
 		}
 		return true
@@ -304,7 +362,7 @@ func (m *Manager) removeExpired() {
 	defer m.countMu.Unlock()
 	m.cache.Range(func(key, value interface{}) bool {
 		response := value.(*Response)
-		if now.After(response.ExpiresAt) {
+		if now.After(response.expiresAt) {
 			m.deleteLocked(key.(string))
 		}
 		return true

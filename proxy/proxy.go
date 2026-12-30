@@ -297,37 +297,37 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 	// A response to a request with a Cookie may be personal, so it is shared only if the origin says so.
 	hasCookie := r.Header.Get("Cookie") != ""
 
-	if cached := rp.cacheManager.Get(lookupKey); cached != nil && (!hasCookie || allowsSharedCache(cached.Headers)) {
+	if cached := rp.cacheManager.Get(lookupKey); cached != nil && (!hasCookie || allowsSharedCacheControl(cached.Header("Cache-Control"))) {
 		rp.metricsCollector.IncrementCacheHits()
 
-		copySafeHeaders(w.Header(), cached.Headers)
+		copySafeHeaders(w.Header(), cached)
 		w.Header().Set("X-Proxy-Server", "goproxy")
 		w.Header().Set("X-Proxy-Timestamp", time.Now().Format(time.RFC3339))
 		w.Header().Set("X-Request-Id", reqID)
 		w.Header().Set("X-Cache", "HIT")
-		age := int(time.Since(cached.CreatedAt).Seconds())
+		age := int(time.Since(cached.CreatedAt()).Seconds())
 		if age < 0 {
 			age = 0
 		}
 		w.Header().Set("Age", strconv.Itoa(age))
 
-		status := cached.StatusCode
-		written := len(cached.Body)
-		if cached.ETag != "" && etagMatches(r.Header.Get("If-None-Match"), cached.ETag) {
+		status := cached.StatusCode()
+		written := cached.BodyLen()
+		if etag := cached.ETag(); etag != "" && etagMatches(r.Header.Get("If-None-Match"), etag) {
 			w.Header().Del("Content-Length")
 			w.Header().Del("Content-Type")
-			w.Header().Set("ETag", cached.ETag)
+			w.Header().Set("ETag", etag)
 			status = http.StatusNotModified
 			written = 0
 			w.WriteHeader(http.StatusNotModified)
 		} else {
-			w.WriteHeader(cached.StatusCode)
-			_, _ = w.Write(cached.Body)
+			w.WriteHeader(status)
+			_, _ = cached.WriteBody(w)
 		}
 
 		duration := time.Since(start)
 		rp.metricsCollector.RecordResponseTime(duration)
-		remaining := time.Until(cached.ExpiresAt)
+		remaining := time.Until(cached.ExpiresAt())
 		if remaining < 0 {
 			remaining = 0
 		}
@@ -345,7 +345,7 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 			Scheme:              rp.backendParsed.Scheme,
 			UserAgent:           r.UserAgent(),
 			Referer:             r.Referer(),
-			ContentType:         cleanContentType(http.Header(cached.Headers).Get("Content-Type")),
+			ContentType:         cleanContentType(cached.Header("Content-Type")),
 			CacheTTLRemainingMs: float64(remaining.Microseconds()) / 1000.0,
 			RequestID:           reqID,
 		}
@@ -375,15 +375,13 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 		varyNames, hasWildcardVary := parseVaryHeader(capture.headers)
 		ttl, cacheable := resolveCacheTTL(capture.headers, rp.cacheManager.TTL())
 		if cacheable && !hasWildcardVary && ttl > 0 && (!hasCookie || allowsSharedCache(capture.headers)) {
-			safeHeaders := make(map[string][]string, len(capture.headers))
+			safeHeaders := make(http.Header, len(capture.headers))
 			for k, vals := range capture.headers {
 				ck := http.CanonicalHeaderKey(k)
 				if _, isHop := hopByHopHeaders[ck]; isHop || ck == "X-Cache" || ck == "Age" || ck == "Content-Length" || ck == "X-Request-Id" {
 					continue
 				}
-				vc := make([]string, len(vals))
-				copy(vc, vals)
-				safeHeaders[ck] = vc
+				safeHeaders[ck] = vals
 			}
 
 			storeKey := baseKey
@@ -391,14 +389,14 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 				storeKey = buildVaryKey(baseKey, varyNames, r.Header)
 			}
 
-			rp.cacheManager.SetVariantWithTTL(baseKey, storeKey, &cache.Response{
+			rp.cacheManager.SetVariantWithTTL(baseKey, storeKey, cache.NewResponse(cache.ResponseInput{
 				StatusCode:  capture.statusCode,
 				Headers:     safeHeaders,
 				Body:        capture.body.Bytes(),
 				ETag:        strings.TrimSpace(capture.headers.Get("ETag")),
 				VaryHeaders: varyNames,
 				CreatedAt:   time.Now(),
-			}, ttl)
+			}), ttl)
 		}
 	}
 
@@ -464,7 +462,11 @@ func requestAllowsCache(r *http.Request) bool {
 
 // allowsSharedCache reports whether Cache-Control has public or s-maxage.
 func allowsSharedCache(h http.Header) bool {
-	for _, part := range strings.Split(strings.ToLower(h.Get("Cache-Control")), ",") {
+	return allowsSharedCacheControl(h.Get("Cache-Control"))
+}
+
+func allowsSharedCacheControl(cc string) bool {
+	for _, part := range strings.Split(strings.ToLower(cc), ",") {
 		directive := strings.TrimSpace(part)
 		if directive == "public" || strings.HasPrefix(directive, "s-maxage=") {
 			return true
@@ -621,16 +623,10 @@ func etagMatches(ifNoneMatch, cachedETag string) bool {
 	return false
 }
 
-func copySafeHeaders(dst http.Header, src map[string][]string) {
-	for key, values := range src {
-		ck := http.CanonicalHeaderKey(key)
-		if _, isHop := hopByHopHeaders[ck]; isHop {
-			continue
-		}
-		dst.Del(ck)
-		for _, value := range values {
-			dst.Add(ck, value)
-		}
+func copySafeHeaders(dst http.Header, src *cache.Response) {
+	src.CopyHeaders(dst)
+	for h := range hopByHopHeaders {
+		dst.Del(h)
 	}
 }
 
