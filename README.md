@@ -93,6 +93,7 @@ go build -tags testserver -o test_server test_server.go
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
+| `-config` | `string` | `""` | Path to a JSON config file (see `example_config.json`); CLI flags override file values, and unknown keys are rejected |
 | `-port` | `string` | `"8080"` | Port for proxy traffic (and admin endpoints if `-admin-port` is unset) |
 | `-admin-port` | `string` | `""` | Optional separate port for `/`, `/metrics`, `/metrics.json`, `/requests.json`, and `/ready` |
 | `-backend` | `string` | `"http://localhost:8081"` | Backend base URL (must include scheme and host) |
