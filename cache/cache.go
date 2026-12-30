@@ -2,6 +2,7 @@ package cache
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -18,9 +19,16 @@ type Response struct {
 	ExpiresAt   time.Time
 }
 
+// Header names are immutable. Only writers under countMu touch the set of keys.
+type varyGroup struct {
+	headers []string
+	keys    map[string]struct{}
+}
+
 type Manager struct {
 	cache      sync.Map
 	varyIndex  sync.Map
+	varyBase   map[string]string
 	ttl        time.Duration
 	maxEntries int
 	countMu    sync.Mutex
@@ -38,6 +46,7 @@ func NewWithMaxEntries(ttl time.Duration, maxEntries int) *Manager {
 		maxEntries = DefaultMaxEntries
 	}
 	manager := &Manager{
+		varyBase:   make(map[string]string),
 		ttl:        ttl,
 		maxEntries: maxEntries,
 		stopChan:   make(chan struct{}),
@@ -87,13 +96,26 @@ func (m *Manager) TTL() time.Duration {
 }
 
 func (m *Manager) SetVaryHeaders(baseKey string, headers []string) {
-	if len(headers) == 0 {
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
+	m.setVaryLocked(baseKey, headers)
+}
+
+func (m *Manager) setVaryLocked(baseKey string, headers []string) {
+	if current, ok := m.varyIndex.Load(baseKey); ok {
+		group := current.(*varyGroup)
+		if slices.Equal(group.headers, headers) {
+			return
+		}
+		// Old variants must not reappear if the origin later switches back.
+		for key := range group.keys {
+			m.deleteLocked(key)
+		}
 		m.varyIndex.Delete(baseKey)
-		return
 	}
-	cp := make([]string, len(headers))
-	copy(cp, headers)
-	m.varyIndex.Store(baseKey, cp)
+	if len(headers) > 0 {
+		m.varyIndex.Store(baseKey, &varyGroup{slices.Clone(headers), make(map[string]struct{})})
+	}
 }
 
 func (m *Manager) GetVaryHeaders(baseKey string) []string {
@@ -101,10 +123,7 @@ func (m *Manager) GetVaryHeaders(baseKey string) []string {
 	if !ok {
 		return nil
 	}
-	src := val.([]string)
-	cp := make([]string, len(src))
-	copy(cp, src)
-	return cp
+	return slices.Clone(val.(*varyGroup).headers)
 }
 
 func (m *Manager) Set(key string, response *Response) {
@@ -112,6 +131,16 @@ func (m *Manager) Set(key string, response *Response) {
 }
 
 func (m *Manager) SetWithTTL(key string, response *Response, ttl time.Duration) {
+	m.store(key, response, ttl, nil)
+}
+
+// SetVariantWithTTL updates the URL's Vary policy together with its response.
+// A response without Vary switches the URL back to its plain cache key.
+func (m *Manager) SetVariantWithTTL(baseKey, key string, response *Response, ttl time.Duration) {
+	m.store(key, response, ttl, &baseKey)
+}
+
+func (m *Manager) store(key string, response *Response, ttl time.Duration, baseKey *string) {
 	if response == nil || ttl <= 0 {
 		return
 	}
@@ -122,55 +151,55 @@ func (m *Manager) SetWithTTL(key string, response *Response, ttl time.Duration) 
 	}
 	entry.ExpiresAt = now.Add(ttl)
 
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
+	base := key
+	if baseKey != nil {
+		base = *baseKey
+		// Concurrent misses can store a plain response before a variant.
+		if key != base && len(entry.VaryHeaders) > 0 {
+			m.deleteLocked(base)
+		}
+		m.setVaryLocked(base, entry.VaryHeaders)
+	}
+	if previous, ok := m.varyBase[key]; ok && previous != base {
+		m.deleteLocked(key)
+	}
+	if current, ok := m.varyIndex.Load(base); ok {
+		// Register first: eviction may remove the last *other* variant.
+		current.(*varyGroup).keys[key] = struct{}{}
+		m.varyBase[key] = base
+	}
 	if _, loaded := m.cache.Load(key); !loaded {
-		m.countMu.Lock()
 		if m.count >= m.maxEntries {
 			m.evictLocked(now)
 		}
-		m.cache.Store(key, entry)
 		m.count++
-		m.countMu.Unlock()
-		return
 	}
-
 	m.cache.Store(key, entry)
 }
 
 // evictLocked removes expired entries first, and if still full evicts the soonest-to-expire entry.
 // Caller must hold m.countMu.
 func (m *Manager) evictLocked(now time.Time) {
-	removed := 0
-	var oldestKey any
+	var oldestKey string
 	var oldestExpiry time.Time
 
 	m.cache.Range(func(key, value interface{}) bool {
 		resp := value.(*Response)
 		if now.After(resp.ExpiresAt) {
-			m.cache.Delete(key)
-			removed++
+			m.deleteLocked(key.(string))
 			return true
 		}
-		if oldestKey == nil || resp.ExpiresAt.Before(oldestExpiry) {
-			oldestKey = key
+		if oldestExpiry.IsZero() || resp.ExpiresAt.Before(oldestExpiry) {
+			oldestKey = key.(string)
 			oldestExpiry = resp.ExpiresAt
 		}
 		return true
 	})
 
-	if removed > 0 {
-		m.count -= removed
-		if m.count < 0 {
-			m.count = 0
-		}
-	}
-
-	if m.count >= m.maxEntries && oldestKey != nil {
-		if _, deleted := m.cache.LoadAndDelete(oldestKey); deleted {
-			m.count--
-			if m.count < 0 {
-				m.count = 0
-			}
-		}
+	if m.count >= m.maxEntries && !oldestExpiry.IsZero() {
+		m.deleteLocked(oldestKey)
 	}
 }
 
@@ -181,19 +210,35 @@ func (m *Manager) Get(key string) *Response {
 	}
 	response := value.(*Response)
 	if time.Now().After(response.ExpiresAt) {
-		m.Delete(key)
+		m.countMu.Lock()
+		if current, _ := m.cache.Load(key); current == response {
+			m.deleteLocked(key)
+		}
+		m.countMu.Unlock()
 		return nil
 	}
 	return cloneResponse(response)
 }
 
 func (m *Manager) Delete(key string) {
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
+	m.deleteLocked(key)
+	m.setVaryLocked(key, nil)
+}
+
+func (m *Manager) deleteLocked(key string) {
 	if _, loaded := m.cache.LoadAndDelete(key); loaded {
-		m.countMu.Lock()
-		if m.count > 0 {
-			m.count--
+		m.count--
+	}
+	if base, ok := m.varyBase[key]; ok {
+		delete(m.varyBase, key)
+		current, _ := m.varyIndex.Load(base)
+		group := current.(*varyGroup)
+		delete(group.keys, key)
+		if len(group.keys) == 0 {
+			m.varyIndex.Delete(base)
 		}
-		m.countMu.Unlock()
 	}
 }
 
@@ -208,6 +253,7 @@ func (m *Manager) Clear() {
 		m.varyIndex.Delete(key)
 		return true
 	})
+	clear(m.varyBase)
 	m.count = 0
 }
 
@@ -240,24 +286,15 @@ func (m *Manager) cleanup() {
 
 func (m *Manager) removeExpired() {
 	now := time.Now()
-	removed := 0
+	m.countMu.Lock()
+	defer m.countMu.Unlock()
 	m.cache.Range(func(key, value interface{}) bool {
 		response := value.(*Response)
 		if now.After(response.ExpiresAt) {
-			if _, deleted := m.cache.LoadAndDelete(key); deleted {
-				removed++
-			}
+			m.deleteLocked(key.(string))
 		}
 		return true
 	})
-	if removed > 0 {
-		m.countMu.Lock()
-		m.count -= removed
-		if m.count < 0 {
-			m.count = 0
-		}
-		m.countMu.Unlock()
-	}
 }
 
 func (m *Manager) Close() {

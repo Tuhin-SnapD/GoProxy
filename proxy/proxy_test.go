@@ -299,6 +299,38 @@ func TestBackendDownReturns502(t *testing.T) {
 	}
 }
 
+func TestVaryToPlainResponse(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if lang := r.Header.Get("Accept-Language"); lang != "" {
+			w.Header().Set("Vary", "Accept-Language")
+			fmt.Fprint(w, lang)
+			return
+		}
+		fmt.Fprint(w, "plain")
+	}))
+	defer backend.Close()
+	cm := cache.NewWithMaxEntries(time.Minute, 1)
+	defer cm.Close()
+	rl := ratelimit.New(100)
+	defer rl.Close()
+	rp := NewWithOptions(backend.URL, cm, rl, metrics.New(), Options{})
+	for _, tc := range []struct{ lang, status, body string }{
+		{"en", "MISS", "en"},
+		{"fr", "MISS", "fr"},
+		{"fr", "HIT", "fr"},
+		{"", "MISS", "plain"},
+		{"en", "HIT", "plain"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/vary", nil)
+		req.Header.Set("Accept-Language", tc.lang)
+		w := httptest.NewRecorder()
+		rp.HandleRequest(w, req)
+		if got := w.Header().Get("X-Cache"); got != tc.status || w.Body.String() != tc.body {
+			t.Fatalf("language %q: got %s %q, want %s %q", tc.lang, got, w.Body, tc.status, tc.body)
+		}
+	}
+}
+
 func TestVaryMaxAgeETagAndRequestID(t *testing.T) {
 	var hits int64
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
