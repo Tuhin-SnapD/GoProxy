@@ -197,6 +197,7 @@ func (rp *ReverseProxy) logRequest(entry metrics.RequestLogEntry) {
 func (rp *ReverseProxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	clientIP := rp.getClientIP(r)
+	clientHost := r.Host // the Director rewrites r.Host to the backend's
 	reqID := resolveRequestID(r)
 	r.Header.Set("X-Request-Id", reqID)
 	w.Header().Set("X-Request-Id", reqID)
@@ -231,7 +232,7 @@ func (rp *ReverseProxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 			CacheHit:    false,
 			CacheStatus: "BLOCKED",
 			Bytes:       len(msg),
-			Host:        rp.backendParsed.Host,
+			Host:        clientHost,
 			Scheme:      rp.backendParsed.Scheme,
 			UserAgent:   r.UserAgent(),
 			Referer:     r.Referer(),
@@ -274,7 +275,7 @@ func (rp *ReverseProxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 		CacheHit:    false,
 		CacheStatus: "BYPASS",
 		Bytes:       capture.bytesWritten,
-		Host:        rp.backendParsed.Host,
+		Host:        clientHost,
 		Scheme:      rp.backendParsed.Scheme,
 		UserAgent:   r.UserAgent(),
 		Referer:     r.Referer(),
@@ -286,7 +287,8 @@ func (rp *ReverseProxy) HandleRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Request, clientIP, reqID string, start time.Time) {
-	baseKey := r.URL.String()
+	clientHost := r.Host // the Director rewrites r.Host to the backend's
+	baseKey := cacheBaseKey(r)
 	lookupKey := baseKey
 	if varyHeaders := rp.cacheManager.GetVaryHeaders(baseKey); len(varyHeaders) > 0 {
 		lookupKey = buildVaryKey(baseKey, varyHeaders, r.Header)
@@ -339,7 +341,7 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 			CacheHit:            true,
 			CacheStatus:         "HIT",
 			Bytes:               written,
-			Host:                rp.backendParsed.Host,
+			Host:                clientHost,
 			Scheme:              rp.backendParsed.Scheme,
 			UserAgent:           r.UserAgent(),
 			Referer:             r.Referer(),
@@ -413,7 +415,7 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 		CacheHit:    false,
 		CacheStatus: "MISS",
 		Bytes:       capture.bytesWritten,
-		Host:        rp.backendParsed.Host,
+		Host:        clientHost,
 		Scheme:      rp.backendParsed.Scheme,
 		UserAgent:   r.UserAgent(),
 		Referer:     r.Referer(),
@@ -422,6 +424,24 @@ func (rp *ReverseProxy) handleCachedGetRequest(w http.ResponseWriter, r *http.Re
 	}
 	rp.metricsCollector.AddRequestLog(entry)
 	rp.logRequest(entry)
+}
+
+// normalizeHost lower-cases a Host header and drops its port, so
+// "A.Example.com:8080" and "a.example.com" name the same virtual host.
+func normalizeHost(host string) string {
+	host = strings.TrimSpace(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+// cacheBaseKey identifies a cacheable response. The request host is part of
+// it: a backend that routes by virtual host (it sees the client's host as
+// X-Forwarded-Host) answers differently per host, and r.URL on a server
+// request carries only path and query, never the Host header.
+func cacheBaseKey(r *http.Request) string {
+	return normalizeHost(r.Host) + "|" + r.URL.RequestURI()
 }
 
 func requestAllowsCache(r *http.Request) bool {
