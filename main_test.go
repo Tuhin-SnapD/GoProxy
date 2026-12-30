@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -222,5 +223,215 @@ func TestStreamingEventsWithWriteTimeoutDisabled(t *testing.T) {
 	body, err := io.ReadAll(res.Body)
 	if err != nil || string(body) != strings.Repeat("data: event\n\n", 10) {
 		t.Fatalf("stream = %q, error = %v", body, err)
+	}
+}
+
+func TestParseFlagsConfigFile(t *testing.T) {
+	writeTempConfig := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write temp config: %v", err)
+		}
+		return path
+	}
+
+	t.Run("precedence flag beats file beats default", func(t *testing.T) {
+		cfgPath := writeTempConfig(t, `{
+			"port": "8085",
+			"admin_port": "9095",
+			"backend": "http://file-backend:8081",
+			"rate_limit": 250,
+			"max_rate_limit_ips": 1200,
+			"cache_ttl": "10m",
+			"max_cache_entries": 500,
+			"max_cache_body_bytes": 4096,
+			"trust_proxy": true,
+			"upstream_timeout": "12s",
+			"read_timeout": "15s",
+			"write_timeout": "0",
+			"idle_timeout": "45s",
+			"log_format": "text"
+		}`)
+
+		tests := []struct {
+			name string
+			args []string
+			want *Config
+		}{
+			{
+				name: "file values override defaults",
+				args: []string{"-config", cfgPath},
+				want: &Config{
+					Port:              "8085",
+					AdminPort:         "9095",
+					BackendURL:        "http://file-backend:8081",
+					RateLimitPerMin:   250,
+					MaxRateLimitIPs:   1200,
+					CacheTTL:          10 * time.Minute,
+					MaxCacheEntries:   500,
+					MaxCacheBodyBytes: 4096,
+					TrustProxyHeaders: true,
+					UpstreamTimeout:   12 * time.Second,
+					ReadTimeout:       15 * time.Second,
+					WriteTimeout:      0,
+					IdleTimeout:       45 * time.Second,
+					LogFormat:         "text",
+				},
+			},
+			{
+				name: "cli flags override file values",
+				args: []string{
+					"-config", cfgPath,
+					"-port", "8089",
+					"-rate-limit", "50",
+					"-cache-ttl", "90s",
+					"-trust-proxy=false",
+					"-read-timeout", "0",
+					"-write-timeout", "20s",
+					"-idle-timeout", "90s",
+					"-log-format", "json",
+				},
+				want: &Config{
+					Port:              "8089",
+					AdminPort:         "9095",
+					BackendURL:        "http://file-backend:8081",
+					RateLimitPerMin:   50,
+					MaxRateLimitIPs:   1200,
+					CacheTTL:          90 * time.Second,
+					MaxCacheEntries:   500,
+					MaxCacheBodyBytes: 4096,
+					TrustProxyHeaders: false,
+					UpstreamTimeout:   12 * time.Second,
+					ReadTimeout:       0,
+					WriteTimeout:      20 * time.Second,
+					IdleTimeout:       90 * time.Second,
+					LogFormat:         "json",
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := parseFlags(tc.args)
+				if err != nil {
+					t.Fatalf("parseFlags() error = %v", err)
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("parseFlags() = %#v, want %#v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("partial file preserves defaults", func(t *testing.T) {
+		cfgPath := writeTempConfig(t, `{"port": "8090", "rate_limit": 42}`)
+		got, err := parseFlags([]string{"-config", cfgPath})
+		if err != nil {
+			t.Fatalf("parseFlags() error = %v", err)
+		}
+		if got.Port != "8090" || got.RateLimitPerMin != 42 {
+			t.Fatalf("expected file overrides applied, got %#v", got)
+		}
+		if got.BackendURL != "http://localhost:8081" || got.CacheTTL != 5*time.Minute || got.ReadTimeout != 30*time.Second || got.WriteTimeout != 30*time.Second || got.IdleTimeout != 60*time.Second || got.LogFormat != "json" {
+			t.Fatalf("expected omitted keys to keep defaults, got %#v", got)
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			content    string
+			args       []string
+			wantErrSub string
+		}{
+			{
+				name:       "unknown key rejected",
+				content:    `{"port": "8080", "burst_size": 10}`,
+				wantErrSub: "unknown field",
+			},
+			{
+				name:       "invalid json rejected",
+				content:    `{"port":`,
+				wantErrSub: "parse -config",
+			},
+			{
+				name:       "trailing data rejected",
+				content:    `{"port": "8080"} {"extra": 1}`,
+				wantErrSub: "unexpected trailing data",
+			},
+			{
+				name:       "invalid cache_ttl duration",
+				content:    `{"cache_ttl": "not-a-duration"}`,
+				wantErrSub: "cache_ttl",
+			},
+			{
+				name:       "invalid upstream_timeout duration",
+				content:    `{"upstream_timeout": "forever"}`,
+				wantErrSub: "upstream_timeout",
+			},
+			{
+				name:       "invalid read_timeout duration",
+				content:    `{"read_timeout": "bad"}`,
+				wantErrSub: "read_timeout",
+			},
+			{
+				name:       "invalid write_timeout duration",
+				content:    `{"write_timeout": "bad"}`,
+				wantErrSub: "write_timeout",
+			},
+			{
+				name:       "invalid idle_timeout duration",
+				content:    `{"idle_timeout": "bad"}`,
+				wantErrSub: "idle_timeout",
+			},
+			{
+				name:       "negative write_timeout in file",
+				content:    `{"write_timeout": "-1s"}`,
+				wantErrSub: "-write-timeout",
+			},
+			{
+				name:       "invalid rate_limit in file",
+				content:    `{"rate_limit": 0}`,
+				wantErrSub: "-rate-limit",
+			},
+			{
+				name:       "equal port and admin_port in file",
+				content:    `{"port": "8080", "admin_port": "8080"}`,
+				wantErrSub: "-admin-port",
+			},
+			{
+				name:       "missing file rejected",
+				args:       []string{"-config", filepath.Join(t.TempDir(), "does-not-exist.json")},
+				wantErrSub: "open -config",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				args := tc.args
+				if args == nil {
+					args = []string{"-config", writeTempConfig(t, tc.content)}
+				}
+				_, err := parseFlags(args)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrSub) {
+					t.Fatalf("parseFlags() error = %v, want error containing %q", err, tc.wantErrSub)
+				}
+			})
+		}
+	})
+}
+
+func TestExampleConfigFile(t *testing.T) {
+	got, err := parseFlags([]string{"-config", "example_config.json"})
+	if err != nil {
+		t.Fatalf("parseFlags(-config example_config.json) error = %v", err)
+	}
+	defaults, err := parseFlags(nil)
+	if err != nil {
+		t.Fatalf("parseFlags(nil) error = %v", err)
+	}
+	if !reflect.DeepEqual(got, defaults) {
+		t.Fatalf("example_config.json config = %#v, want defaults %#v", got, defaults)
 	}
 }
