@@ -12,6 +12,29 @@ GoProxy is a zero-dependency Go reverse proxy with RFC-aware response caching, s
 
 ---
 
+## The short version
+
+**Problem.** A local or internal service needs caching, per-IP rate limiting and metrics in front of it. Standing up nginx or Traefik for that means a config file, a reload, and a separate place to read the numbers.
+
+**Number.** One binary, no third-party modules. In the benchmark in `proxy/bench_test.go`, a GET answered from the cache costs **14.6 µs and 42 allocations**, against **67.7 µs** for the same request going through to a local test backend, and it never touches the upstream. Reproduce:
+
+```bash
+go test -bench . -benchmem -run '^$' ./proxy
+```
+
+**For.** Anyone who wants a cache, a limiter and a dashboard in front of a service without adopting a proxy platform: local development, internal tools, a small edge deployment behind TLS termination.
+
+**Demo.** `docker-compose up -d`, then open `http://localhost:8080/` for the dashboard, `/metrics` for Prometheus, `/requests.json` for the last 200 requests. The screenshot at the top of this page is that dashboard.
+
+### Instead of
+
+| Instead of | Use it when | This is for |
+|---|---|---|
+| nginx or Caddy | You need TLS, multiple upstreams, rewrites, or a battle-tested edge config | A single upstream, a cache that honours `Cache-Control` and `Vary`, and metrics you can read without a second tool |
+| Traefik or Envoy | You are routing across containers with dynamic service discovery | One process, one flag set, no control plane |
+| Hand-written middleware | The caching rules you need are trivial | The RFC parts you would otherwise get wrong: `s-maxage`, `Vary: *`, `Set-Cookie`, `ETag`/`304`, hop-by-hop headers, `X-Forwarded-*` spoofing |
+
+
 ## Key Features
 
 ### Caching (`cache/`, `proxy/`)
