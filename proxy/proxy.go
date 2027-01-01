@@ -19,9 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"goproxy/cache"
-	"goproxy/metrics"
-	"goproxy/ratelimit"
+	"github.com/Tuhin-SnapD/GoProxy/cache"
+	"github.com/Tuhin-SnapD/GoProxy/metrics"
+	"github.com/Tuhin-SnapD/GoProxy/ratelimit"
 )
 
 const (
