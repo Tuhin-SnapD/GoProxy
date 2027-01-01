@@ -19,10 +19,10 @@ import (
 	"syscall"
 	"time"
 
-	"goproxy/cache"
-	"goproxy/metrics"
-	"goproxy/proxy"
-	"goproxy/ratelimit"
+	"github.com/Tuhin-SnapD/GoProxy/cache"
+	"github.com/Tuhin-SnapD/GoProxy/metrics"
+	"github.com/Tuhin-SnapD/GoProxy/proxy"
+	"github.com/Tuhin-SnapD/GoProxy/ratelimit"
 )
 
 type Config struct {
