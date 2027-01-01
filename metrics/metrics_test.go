@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"goproxy/ratelimit"
+	"github.com/Tuhin-SnapD/GoProxy/ratelimit"
 )
 
 func TestSnapshotAndHandlers(t *testing.T) {
