@@ -14,7 +14,7 @@ RUN go mod download || true
 COPY . .
 
 # Build the test server
-RUN CGO_ENABLED=0 GOOS=linux go build -tags testserver -a -installsuffix cgo -o test_server test_server.go
+RUN CGO_ENABLED=0 GOOS=linux go build -tags testserver -a -installsuffix cgo -o test_server ./cmd/goproxy/test_server.go
 
 # Final stage
 FROM alpine:latest
