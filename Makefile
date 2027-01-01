@@ -4,14 +4,14 @@ all: build
 
 build:
 	@echo "Building GoProxy..."
-	@go build -trimpath -ldflags="-s -w" -o goproxy .
-	@go build -tags testserver -trimpath -ldflags="-s -w" -o test_server test_server.go
+	@go build -trimpath -ldflags="-s -w" -o goproxy ./cmd/goproxy
+	@go build -tags testserver -trimpath -ldflags="-s -w" -o test_server ./cmd/goproxy/test_server.go
 	@echo "Build complete!"
 
 build-windows:
 	@echo "Building GoProxy for Windows..."
-	@go build -trimpath -ldflags="-s -w" -o goproxy.exe .
-	@go build -tags testserver -trimpath -ldflags="-s -w" -o test_server.exe test_server.go
+	@go build -trimpath -ldflags="-s -w" -o goproxy.exe ./cmd/goproxy
+	@go build -tags testserver -trimpath -ldflags="-s -w" -o test_server.exe ./cmd/goproxy/test_server.go
 	@echo "Build complete!"
 
 clean:
