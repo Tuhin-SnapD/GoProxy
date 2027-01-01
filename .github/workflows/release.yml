@@ -1,0 +1,67 @@
+name: release
+
+# Go has no registry to publish to: pkg.go.dev serves whatever a version tag points at. So the
+# job here is the guard. A tag runs this workflow, the tag is checked against the module path in
+# go.mod, the tree is built, vetted and tested, and only then is the GitHub release created.
+# A push to main never releases, and a wrong tag fails instead of quietly becoming a version
+# pkg.go.dev will serve.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # required to create the release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check the tag matches the module path
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          MOD=$(awk '$1 == "module" {print $2}' go.mod)
+          echo "tag=${TAG} module=${MOD}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag ${TAG} is not a release tag of the form vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          MAJOR=$(printf '%s' "$TAG" | sed -E 's/^v([0-9]+)\..*/\1/')
+          if [ "$MAJOR" -ge 2 ]; then
+            case "$MOD" in
+              */v"$MAJOR") echo "module path carries the /v${MAJOR} suffix the tag needs" ;;
+              *) echo "::error::tag ${TAG} is v${MAJOR} but module path ${MOD} does not end in /v${MAJOR}; pkg.go.dev would not serve this as ${MAJOR}.x"; exit 1 ;;
+            esac
+          else
+            case "$MOD" in
+              */v[0-9]*) echo "::error::module path ${MOD} carries a major-version suffix but tag ${TAG} is v0/v1"; exit 1 ;;
+              *) echo "module path has no major suffix, which is correct for ${TAG}" ;;
+            esac
+          fi
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Check the module is fetchable at this tag
+        run: |
+          TMP=$(mktemp -d)
+          cd "$TMP"
+          go mod init check.example/consumer >/dev/null
+          go get "github.com/Tuhin-SnapD/GoProxy@${GITHUB_REF_NAME}"
+          go list -m "github.com/Tuhin-SnapD/GoProxy"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --verify-tag
