@@ -423,7 +423,9 @@ func TestParseFlagsConfigFile(t *testing.T) {
 }
 
 func TestExampleConfigFile(t *testing.T) {
-	got, err := parseFlags([]string{"-config", "example_config.json"})
+	// The example config lives at the repository root, one level above this package.
+	example := filepath.Join("..", "..", "example_config.json")
+	got, err := parseFlags([]string{"-config", example})
 	if err != nil {
 		t.Fatalf("parseFlags(-config example_config.json) error = %v", err)
 	}
