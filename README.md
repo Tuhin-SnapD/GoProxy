@@ -249,5 +249,31 @@ Roughly in order of size:
 | [#11](https://github.com/Tuhin-SnapD/GoProxy/issues/11) | Keep the `Vary` index in step with cache eviction | medium |
 | [#15](https://github.com/Tuhin-SnapD/GoProxy/issues/15) | Wire the rate-limit IP cap to a flag and to `/metrics` | small |
 
+## Releasing
+
+Go has no package registry: `pkg.go.dev` serves whatever a version tag points at, and
+`go get github.com/Tuhin-SnapD/GoProxy@vX.Y.Z` resolves the same tag. A release is therefore a
+tag, and the tag has to be right the first time, because a wrong one becomes the version people
+download.
+
+The convention is `vMAJOR.MINOR.PATCH`, tagged on `main`:
+
+```sh
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+Pushing the tag runs `.github/workflows/release.yml`, which:
+
+1. checks the tag against the module path in `go.mod` — a `v2` or later tag must have a matching
+   `/vN` suffix on the module path, and a `v0`/`v1` tag must not have one, so `v2.0.0` on
+   `github.com/Tuhin-SnapD/GoProxy` fails instead of becoming a version `pkg.go.dev` will not serve;
+2. builds, vets and tests the tree;
+3. fetches the module from the tag in a throwaway module, which is the same path a consumer takes;
+4. creates the GitHub release from the tag.
+
+A push to `main` never releases. A tag that fails any of those steps creates no release, so the
+version stays unpublished until a correct tag is pushed.
+
 ## License
 [MIT](LICENSE)
