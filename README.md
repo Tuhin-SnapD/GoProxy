@@ -103,8 +103,8 @@ Starts the test backend (`:8081`), GoProxy (`:8080`), and optional Prometheus (`
 
 ### Build & Run Manually
 ```bash
-go build -o goproxy .
-go build -tags testserver -o test_server test_server.go
+go build -o goproxy ./cmd/goproxy
+go build -tags testserver -o test_server ./cmd/goproxy/test_server.go
 
 ./test_server                                # terminal 1 (listens on :8081)
 ./goproxy -backend http://localhost:8081     # terminal 2 (serves on :8080)
