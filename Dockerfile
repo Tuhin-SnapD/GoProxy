@@ -7,7 +7,7 @@ COPY go.mod ./
 RUN go mod download || true
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o goproxy .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o goproxy ./cmd/goproxy
 
 # Final stage
 FROM alpine:latest
